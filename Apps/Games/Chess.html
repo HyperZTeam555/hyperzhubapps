@@ -1,0 +1,1461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chess</title>
+<meta name="claude:search" content="Chess and ChessZ, a chess variant where every piece can move like any piece still alive on its side. Play two players on one screen, against a computer, or online.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ground: #ece9f4;
+  --panel: #fff;
+  --ink: #1f1a33;
+  --muted: #6b6485;
+  --light: #e4e0f0;
+  --dark: #7c6fae;
+  --accent: #ffb000;
+  --danger: #e5484d;
+  color-scheme: light;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --ground: #15111f; --panel: #221c33; --ink: #f1eefb; --muted: #a79fc4; --light: #b9b2d3; --dark: #564a85; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --ground: #15111f; --panel: #221c33; --ink: #f1eefb; --muted: #a79fc4; --light: #b9b2d3; --dark: #564a85; color-scheme: dark; }
+[hidden] { display: none !important; }
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font: 15px "Bricolage Grotesque", system-ui, sans-serif;
+  padding: 20px 12px;
+}
+main { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
+.stage { display: flex; gap: 10px; width: min(100%, 78vh, 632px); min-width: min(100%, 320px); }
+#board {
+  flex: 1;
+  align-self: flex-start;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  aspect-ratio: 1;
+  container-type: inline-size;
+  border: 6px solid var(--ink);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.square {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: var(--light);
+  font: 9.4cqw/1 "Segoe UI Symbol", "Noto Sans Symbols 2", serif;
+}
+.square.shaded { background: var(--dark); }
+.square.last { box-shadow: inset 0 0 0 100px #ffb00055; }
+.square.selected { background: var(--accent); }
+.square.danger { background: var(--danger); }
+.square.target::after {
+  content: "";
+  position: absolute;
+  width: 26%;
+  height: 26%;
+  border-radius: 50%;
+  background: #1f1a3377;
+}
+.square.target.occupied::after { width: 86%; height: 86%; background: none; border: 4px solid #1f1a3388; }
+.square.target.special::after { border-color: #1c8cff; background-color: #1c8cff99; }
+.square.target.special.occupied::after { background-color: transparent; }
+.white { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 2px 3px #0006; }
+.black { color: #17122a; text-shadow: 0 0 2px #fff8; }
+.meter { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 34px; font-size: .8rem; font-weight: 600; }
+.track { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; width: 18px; overflow: hidden; border: 2px solid var(--ink); border-radius: 6px; background: #241d3d; }
+.track.flipped { justify-content: flex-start; }
+#fill { height: 50%; background: #fff; transition: height .4s; }
+aside { width: min(100%, 300px); display: flex; flex-direction: column; gap: 14px; }
+h1 { font-size: 3rem; font-weight: 800; letter-spacing: -.04em; line-height: 1; }
+p { color: var(--muted); line-height: 1.45; }
+#status { color: var(--ink); font-size: 1.3rem; font-weight: 600; min-height: 2.9em; }
+.side { background: var(--panel); border-radius: 12px; padding: 12px; }
+.powers { display: flex; gap: 6px; margin-top: 8px; }
+.power { flex: 1; text-align: center; font-size: 1.5rem; border-radius: 6px; background: var(--accent); color: #1f1a33; }
+.power.lost { background: none; color: var(--muted); opacity: .35; }
+.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#variant { grid-column: 1 / -1; }
+#choices { grid-column: 1 / -1; display: grid; gap: 6px; max-height: 240px; overflow-y: auto; }
+select, button, input {
+  font: inherit;
+  padding: 9px;
+  border-radius: 8px;
+  border: 1px solid var(--muted);
+  background: var(--panel);
+  color: var(--ink);
+}
+button { cursor: pointer; }
+button:disabled, select:disabled { opacity: .45; cursor: default; }
+.controls button, #choices button, dialog button { font-weight: 600; }
+#restart { background: var(--ink); color: var(--ground); }
+#leave { background: var(--danger); color: #fff; border-color: var(--danger); grid-column: 1 / -1; }
+#choices button { background: var(--accent); color: #1f1a33; border: 0; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+dialog { margin: auto; width: min(92vw, 460px); padding: 20px; border: 0; border-radius: 14px; background: var(--panel); color: var(--ink); }
+dialog::backdrop { background: #000a; }
+dialog h2 { font-size: 1.6rem; margin-bottom: 8px; }
+dialog ul { display: grid; gap: 10px; margin: 14px 0; padding-left: 18px; line-height: 1.45; }
+dialog p { margin: 8px 0; }
+dialog input { width: 100%; }
+dialog form { margin-top: 14px; }
+dialog form button { width: 100%; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+.pair button { width: 100%; }
+.join { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 8px; }
+#invite { width: 100%; margin-top: 8px; }
+#lobbyNote { min-height: 1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <div class="stage">
+    <div class="meter"><div class="track" id="track"><div id="fill"></div></div><span id="score">0.0</span></div>
+    <div id="board"></div>
+  </div>
+  <aside>
+    <h1 id="title">Chess</h1>
+    <p id="blurb"></p>
+    <p id="status" aria-live="polite"></p>
+    <div class="side" id="panel1">Black’s moves<div class="powers" id="powers1"></div></div>
+    <div class="side" id="panel0">White’s moves<div class="powers" id="powers0"></div></div>
+    <div class="controls">
+      <select id="variant" aria-label="Game variant">
+        <option value="classic">Classic Chess</option>
+        <option value="chessz">ChessZ</option>
+      </select>
+      <select id="mode" aria-label="Game mode">
+        <option value="ai">Vs AI</option>
+        <option value="two">2 players</option>
+        <option value="online" hidden>Online</option>
+      </select>
+      <select id="color" aria-label="Your color">
+        <option value="0">Play White</option>
+        <option value="1">Play Black</option>
+      </select>
+      <select id="level" aria-label="AI strength">
+        <option value="easy">Easy</option>
+        <option value="medium" selected>Medium</option>
+        <option value="hard">Hard</option>
+      </select>
+      <div id="choices"></div>
+      <button id="undo">Undo</button>
+      <button id="restart">New game</button>
+      <button id="online">Online play</button>
+      <button id="manual">Rules manual</button>
+      <button id="leave" hidden>Leave online game</button>
+    </div>
+  </aside>
+</main>
+
+<dialog id="rules">
+  <h2>Rules</h2>
+  <p><strong>Classic Chess</strong> follows standard chess: castling, en passant, and promotion work normally (promotion always makes a queen here). Checkmate wins, stalemate and the usual draws apply.</p>
+  <p><strong>ChessZ</strong></p>
+  <ul>
+    <li>Each piece moves like any piece type still alive on its side.</li>
+    <li>Pieces can be captured freely, kings included. Losing every piece of a type removes that movement.</li>
+    <li>You win when your opponent’s final piece is checkmated. If it can escape but no line gets it mated, check wins.</li>
+    <li>Castling: any piece jumps 2 squares in any direction and any teammate lands on the square it crossed. Enemies on both squares are captured.</li>
+    <li>En passant: while you have a pawn, any piece can step diagonally and capture the enemy beside it, plus anything on the landing square.</li>
+    <li>Pawns reaching the last rank become queens.</li>
+    <li>Draws: no legal moves, threefold repetition, or 50 moves each with no capture or pawn move.</li>
+  </ul>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<dialog id="lobby">
+  <h2>Online play</h2>
+  <p id="census">Offline</p>
+  <div class="pair">
+    <button id="queueClassic">Queue Classic</button>
+    <button id="queueChessz">Queue ChessZ</button>
+  </div>
+  <button id="host" style="width:100%">Create private game</button>
+  <input id="invite" readonly placeholder="Invite link appears here" aria-label="Invite link">
+  <div class="join">
+    <input id="code" placeholder="Game code or invite link" aria-label="Game code">
+    <button id="join">Join</button>
+  </div>
+  <p id="lobbyNote"></p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<script>
+function createEngine() {
+  const PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6, WIN = 1000000;
+  const ORTHOGONAL = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const DIAGONAL = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const ADJACENT = [...ORTHOGONAL, ...DIAGONAL];
+  const JUMPS = [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]];
+  const VALUE = [0, 100, 320, 330, 500, 900, 0];
+
+  const inside = (row, col) => row >= 0 && row < 8 && col >= 0 && col < 8;
+  const sideOf = piece => (piece > 0 ? 0 : 1);
+  const mine = (piece, side) => piece !== 0 && sideOf(piece) === side;
+  const encode = (from, to, kind = 0, partner = 0) => (from << 6) | to | (kind << 12) | (partner << 14);
+  const decode = move => ({ from: (move >> 6) & 63, to: move & 63, kind: (move >> 12) & 3, partner: (move >> 14) & 63 });
+  const isCastle = move => ((move >> 12) & 3) === 2;
+
+  function abilities(counts) {
+    return {
+      pawn: counts[PAWN] > 0,
+      knight: counts[KNIGHT] > 0,
+      orthogonal: counts[ROOK] + counts[QUEEN] > 0,
+      diagonal: counts[BISHOP] + counts[QUEEN] > 0,
+      king: counts[KING] > 0
+    };
+  }
+
+  function createPosition(board, turn, classic = false) {
+    const counts = [new Array(7).fill(0), new Array(7).fill(0)];
+    for (const piece of board) {
+      if (!piece) continue;
+      counts[sideOf(piece)][0]++;
+      counts[sideOf(piece)][Math.abs(piece)]++;
+    }
+    return { board: [...board], turn, counts, classic, moved: new Array(64).fill(0), ep: -1 };
+  }
+
+  function reach(board, from) {
+    const piece = board[from], type = Math.abs(piece), row = from >> 3, col = from & 7;
+    const squares = [];
+    const walk = directions => directions.forEach(([dr, dc]) => {
+      let r = row + dr, c = col + dc;
+      while (inside(r, c)) {
+        squares.push(r * 8 + c);
+        if (board[r * 8 + c]) break;
+        r += dr;
+        c += dc;
+      }
+    });
+    const step = offsets => offsets.forEach(([dr, dc]) => {
+      if (inside(row + dr, col + dc)) squares.push((row + dr) * 8 + col + dc);
+    });
+    if (type === PAWN) step([[piece > 0 ? -1 : 1, -1], [piece > 0 ? -1 : 1, 1]]);
+    else if (type === KNIGHT) step(JUMPS);
+    else if (type === KING) step(ADJACENT);
+    else {
+      if (type === ROOK || type === QUEEN) walk(ORTHOGONAL);
+      if (type === BISHOP || type === QUEEN) walk(DIAGONAL);
+    }
+    return squares;
+  }
+
+  function attacked(board, square, by) {
+    return board.some((piece, from) => mine(piece, by) && reach(board, from).includes(square));
+  }
+
+  function kingAt(board, side) {
+    return board.findIndex(piece => mine(piece, side) && Math.abs(piece) === KING);
+  }
+
+  function classicInCheck(position, side) {
+    const square = kingAt(position.board, side);
+    return square >= 0 && attacked(position.board, square, 1 - side);
+  }
+
+  function classicCastles(position) {
+    const { board, turn, moved } = position;
+    const home = turn ? 7 : 0, king = home * 8 + 4, moves = [];
+    if (board[king] !== (turn ? -KING : KING) || moved[king] || attacked(board, king, 1 - turn)) return moves;
+    for (const dir of [1, -1]) {
+      const rook = home * 8 + (dir > 0 ? 7 : 0);
+      const gap = dir > 0 ? [5, 6] : [1, 2, 3];
+      const path = dir > 0 ? [5, 6] : [3, 2];
+      if (board[rook] !== (turn ? -ROOK : ROOK) || moved[rook]) continue;
+      if (gap.some(col => board[home * 8 + col])) continue;
+      if (path.some(col => attacked(board, home * 8 + col, 1 - turn))) continue;
+      moves.push(encode(king, home * 8 + 4 + 2 * dir, 2, rook));
+    }
+    return moves;
+  }
+
+  function classicMoves(position, capturesOnly) {
+    const { board, turn, ep } = position;
+    const moves = [];
+    board.forEach((piece, from) => {
+      if (!mine(piece, turn)) return;
+      if (Math.abs(piece) !== PAWN) {
+        for (const to of reach(board, from)) {
+          const target = board[to];
+          if (mine(target, turn) || (capturesOnly && !target)) continue;
+          moves.push(encode(from, to));
+        }
+        return;
+      }
+      const row = from >> 3, col = from & 7, forward = turn ? 1 : -1, next = row + forward;
+      if (!inside(next, col)) return;
+      for (const c of [col - 1, col + 1]) {
+        if (!inside(next, c)) continue;
+        const to = next * 8 + c, target = board[to];
+        if (target && !mine(target, turn)) moves.push(encode(from, to));
+        else if (!target && to === ep) moves.push(encode(from, to, 1));
+      }
+      if (capturesOnly || board[next * 8 + col]) return;
+      moves.push(encode(from, next * 8 + col));
+      const jump = next + forward;
+      if (row === (turn ? 1 : 6) && !board[jump * 8 + col]) moves.push(encode(from, jump * 8 + col));
+    });
+    if (!capturesOnly) moves.push(...classicCastles(position));
+    return moves;
+  }
+
+  function chessZTargets(position, from, capturesOnly) {
+    const { board, turn } = position;
+    const power = abilities(position.counts[turn]);
+    const sign = turn ? -1 : 1;
+    const row = from >> 3, col = from & 7;
+    const found = new Set();
+    const visit = (r, c) => {
+      if (!inside(r, c)) return false;
+      const piece = board[r * 8 + c];
+      if (piece * sign > 0) return false;
+      if (piece || !capturesOnly) found.add(r * 8 + c);
+      return !piece;
+    };
+    const slide = directions => directions.forEach(([dr, dc]) => {
+      let r = row + dr, c = col + dc;
+      while (visit(r, c)) {
+        r += dr;
+        c += dc;
+      }
+    });
+    if (power.orthogonal) slide(ORTHOGONAL);
+    if (power.diagonal) slide(DIAGONAL);
+    if (power.knight) JUMPS.forEach(([dr, dc]) => visit(row + dr, col + dc));
+    if (power.king) ADJACENT.forEach(([dr, dc]) => visit(row + dr, col + dc));
+    if (power.pawn) {
+      const forward = turn ? 1 : -1, next = row + forward;
+      for (const dc of [-1, 1]) {
+        if (inside(next, col + dc) && board[next * 8 + col + dc] * sign < 0) found.add(next * 8 + col + dc);
+      }
+      if (!capturesOnly && inside(next, col) && !board[next * 8 + col]) {
+        found.add(next * 8 + col);
+        const jump = next + forward;
+        if (row === (turn ? 1 : 6) && !board[jump * 8 + col]) found.add(jump * 8 + col);
+      }
+    }
+    return found;
+  }
+
+  function chessZPassants(position, from) {
+    const { board, turn } = position;
+    const sign = turn ? -1 : 1, row = from >> 3, col = from & 7;
+    if (!position.counts[turn][PAWN]) return [];
+    return DIAGONAL
+      .filter(([dr, dc]) => inside(row + dr, col + dc)
+        && board[row * 8 + col + dc] * sign < 0
+        && board[(row + dr) * 8 + col + dc] * sign <= 0)
+      .map(([dr, dc]) => encode(from, (row + dr) * 8 + col + dc, 1));
+  }
+
+  function chessZCastles(position, from, full) {
+    const { board, turn } = position;
+    const sign = turn ? -1 : 1, row = from >> 3, col = from & 7, moves = [];
+    if (position.counts[turn][0] < 2) return moves;
+    for (const [dr, dc] of ADJACENT) {
+      if (!inside(row + dr * 2, col + dc * 2)) continue;
+      const to = (row + dr * 2) * 8 + col + dc * 2;
+      const mid = (from + to) >> 1;
+      const path = [mid, to];
+      if (!full && !path.some(square => board[square] * sign < 0)) continue;
+      let found = 0;
+      for (let partner = 0; partner < 64 && (full || found < 2); partner++) {
+        if (partner === from || partner === to || !mine(board[partner], turn)) continue;
+        if (!path.every(square => square === partner || board[square] * sign <= 0)) continue;
+        moves.push(encode(from, to, 2, partner));
+        found++;
+      }
+    }
+    return moves;
+  }
+
+  function chessZCandidates(position, capturesOnly, full) {
+    const moves = [];
+    position.board.forEach((piece, from) => {
+      if (!mine(piece, position.turn)) return;
+      for (const to of chessZTargets(position, from, capturesOnly)) moves.push(encode(from, to));
+      const special = [...chessZPassants(position, from), ...chessZCastles(position, from, full)];
+      moves.push(...special.filter(move => !capturesOnly || victims(position, move).length));
+    });
+    return moves;
+  }
+
+  function candidates(position, capturesOnly, full) {
+    return position.classic ? classicMoves(position, capturesOnly) : chessZCandidates(position, capturesOnly, full);
+  }
+
+  function victims(position, move) {
+    const { from, to, kind, partner } = decode(move);
+    const squares = [to];
+    if (kind === 1) squares.push((from & 56) | (to & 7));
+    if (kind === 2) squares.push((from + to) >> 1);
+    return squares.filter(square => mine(position.board[square], 1 - position.turn));
+  }
+
+  function apply(position, move) {
+    const { board, counts, turn } = position;
+    const { from, to, kind, partner } = decode(move);
+    const mid = (from + to) >> 1;
+    const taken = victims(position, move);
+    const priorCounts = counts.map(side => [...side]);
+    const priorMoved = [from, to, partner, mid].map(square => [square, position.moved[square]]);
+    const priorEp = position.ep;
+    const cells = [];
+    const put = (square, piece) => {
+      cells.push([square, board[square]]);
+      board[square] = piece;
+    };
+    const rider = kind === 2 ? board[partner] : 0;
+    let placed = board[from];
+    const pawnDouble = Math.abs(placed) === PAWN && Math.abs(to - from) === 16;
+
+    for (const square of taken) {
+      counts[1 - turn][0]--;
+      counts[1 - turn][Math.abs(board[square])]--;
+      put(square, 0);
+    }
+    if (Math.abs(placed) === PAWN && (to >> 3) === (turn ? 7 : 0)) {
+      placed = turn ? -QUEEN : QUEEN;
+      counts[turn][PAWN]--;
+      counts[turn][QUEEN]++;
+    }
+    put(from, 0);
+    if (kind === 2) put(partner, 0);
+    put(to, placed);
+    if (kind === 2) put(mid, rider);
+    for (const square of kind === 2 ? [from, to, partner, mid] : [from, to]) position.moved[square] = 1;
+    position.ep = pawnDouble ? mid : -1;
+    position.turn = 1 - turn;
+
+    return () => {
+      for (let i = cells.length - 1; i >= 0; i--) board[cells[i][0]] = cells[i][1];
+      for (const [square, value] of priorMoved) position.moved[square] = value;
+      position.counts = priorCounts;
+      position.ep = priorEp;
+      position.turn = turn;
+    };
+  }
+
+  function isAttacked(position, square, by) {
+    if (position.classic) return attacked(position.board, square, by);
+    const { turn } = position;
+    position.turn = by;
+    const hit = chessZCandidates(position, true, true).some(move => victims(position, move).includes(square));
+    position.turn = turn;
+    return hit;
+  }
+
+  function loneInCheck(position, side) {
+    if (position.counts[side][0] !== 1) return false;
+    const square = position.board.findIndex(piece => mine(piece, side));
+    return isAttacked(position, square, 1 - side);
+  }
+
+  function classicLegal(position, move) {
+    const mover = position.turn;
+    const undo = apply(position, move);
+    const legal = !classicInCheck(position, mover);
+    undo();
+    return legal;
+  }
+
+  function chessZLegal(position, move) {
+    const mover = position.turn;
+    const undo = apply(position, move);
+    const legal = !loneInCheck(position, mover);
+    undo();
+    return legal;
+  }
+
+  function legalMoves(position, full) {
+    const legal = position.classic ? move => classicLegal(position, move) : move => chessZLegal(position, move);
+    return candidates(position, false, full).filter(legal);
+  }
+
+  function mateReachable(position, replies) {
+    const defender = position.turn;
+    return replies.some(reply => {
+      const undoReply = apply(position, reply);
+      const found = chessZCandidates(position, false, false).some(move => {
+        const undo = apply(position, move);
+        const mate = loneInCheck(position, defender)
+          && !loneInCheck(position, 1 - defender)
+          && !legalMoves(position, false).length;
+        undo();
+        return mate;
+      });
+      undoReply();
+      return found;
+    });
+  }
+
+  function classicOutcome(position, mover) {
+    if (classicInCheck(position, mover)) return "illegal";
+    const trapped = classicInCheck(position, 1 - mover) && !candidates(position, false, false).some(move => classicLegal(position, move));
+    return trapped ? "win" : "open";
+  }
+
+  function chessZOutcome(position, mover) {
+    if (loneInCheck(position, mover)) return "illegal";
+    if (!loneInCheck(position, 1 - mover)) return "open";
+    const replies = legalMoves(position, false);
+    return replies.length && mateReachable(position, replies) ? "open" : "win";
+  }
+
+  function outcome(position, mover) {
+    return position.classic ? classicOutcome(position, mover) : chessZOutcome(position, mover);
+  }
+
+  function threatened(position, square) {
+    const piece = position.board[square];
+    if (!piece) return false;
+    const side = sideOf(piece);
+    if (position.classic) return Math.abs(piece) === KING && classicInCheck(position, side);
+    return position.counts[side][0] === 1 && loneInCheck(position, side);
+  }
+
+  function strength(counts) {
+    const power = abilities(counts);
+    return counts[0] * 300
+      + power.orthogonal * 260
+      + power.diagonal * 220
+      + power.knight * 280
+      + power.pawn * 30
+      + (power.king && !(power.orthogonal && power.diagonal)) * 90
+      - (counts[0] === 1) * 600;
+  }
+
+  function evaluate(position) {
+    let score = 0;
+    position.board.forEach((piece, square) => {
+      if (!piece) return;
+      const center = 7 - Math.abs(3.5 - (square >> 3)) - Math.abs(3.5 - (square & 7));
+      score += Math.sign(piece) * (position.classic ? VALUE[Math.abs(piece)] + center * 6 : center * 4);
+    });
+    if (!position.classic) score += strength(position.counts[0]) - strength(position.counts[1]);
+    return position.turn ? -score : score;
+  }
+
+  function findBest(board, turn, budget, seen, profile = {}, classic = false) {
+    const settings = { depth: 20, noise: 0, slip: 0, quiescence: true, ...profile };
+    const position = createPosition(board, turn, classic);
+    const deadline = Date.now() + budget;
+    const history = new Map();
+    const timeout = Symbol("timeout");
+    let nodes = 0;
+
+    const priority = move => {
+      const taken = victims(position, move);
+      if (!taken.length) return history.get(move) || 0;
+      return taken.reduce((total, square) => {
+        const type = Math.abs(position.board[square]);
+        return total + type + (position.counts[1 - position.turn][type] === 1 ? 1000 : 0);
+      }, 1000000);
+    };
+    const ordered = moves => moves
+      .map(move => [priority(move), move])
+      .sort((a, b) => b[0] - a[0])
+      .map(entry => entry[1]);
+
+    function search(depth, alpha, beta, ply) {
+      if ((++nodes & 511) === 0 && Date.now() > deadline) throw timeout;
+      const quiet = depth <= 0;
+      if (quiet) {
+        const stand = evaluate(position);
+        if (!settings.quiescence || stand >= beta || depth <= -2) return stand;
+        alpha = Math.max(alpha, stand);
+      }
+      const mover = position.turn;
+      let played = 0;
+      for (const move of ordered(candidates(position, quiet, false))) {
+        const undo = apply(position, move);
+        let score = null;
+        try {
+          const result = outcome(position, mover);
+          if (result === "win") score = WIN - ply;
+          else if (result === "open") score = -search(depth - 1, -beta, -alpha, ply + 1);
+        } finally {
+          undo();
+        }
+        if (score === null) continue;
+        played++;
+        if (score >= beta) {
+          history.set(move, (history.get(move) || 0) + depth * depth);
+          return score;
+        }
+        alpha = Math.max(alpha, score);
+      }
+      return !quiet && !played ? 0 : alpha;
+    }
+
+    let moves = ordered(legalMoves(position, false));
+    if (!moves.length) return { move: undefined, score: 0 };
+    let best = moves[0];
+    let rating = evaluate(position);
+    let scores = new Map();
+
+    try {
+      for (let depth = 1; depth <= settings.depth; depth++) {
+        let alpha = -Infinity, leader = best;
+        const current = new Map();
+        for (const move of moves) {
+          const undo = apply(position, move);
+          let score;
+          try {
+            if (outcome(position, turn) === "win") score = WIN;
+            else if (seen[position.board.join() + position.turn] >= 2) score = 0;
+            else score = -search(depth - 1, -Infinity, settings.noise ? Infinity : -alpha, 1);
+          } finally {
+            undo();
+          }
+          current.set(move, score);
+          if (score > alpha) {
+            alpha = score;
+            leader = move;
+          }
+        }
+        best = leader;
+        rating = alpha;
+        scores = current;
+        moves = [best, ...moves.filter(move => move !== best)];
+        if (Math.abs(alpha) > WIN - 100) break;
+      }
+    } catch (error) {
+      if (error !== timeout) throw error;
+    }
+
+    if (Math.random() < settings.slip) best = moves[Math.floor(Math.random() * moves.length)];
+    else if (settings.noise && scores.size) {
+      best = [...scores]
+        .map(([move, score]) => [score + (Math.random() - 0.5) * settings.noise, move])
+        .sort((a, b) => b[0] - a[0])[0][1];
+    }
+    return { move: best, score: turn ? -rating : rating };
+  }
+
+  return {
+    createPosition,
+    apply,
+    victims,
+    legalMoves,
+    outcome,
+    escapes: position => legalMoves(position, false),
+    threatened,
+    abilities,
+    findBest,
+    isCastle
+  };
+}
+
+const engine = createEngine();
+const $ = id => document.getElementById(id);
+const GLYPHS = ["", "♟", "♞", "♝", "♜", "♛", "♚"];
+const NAMES = ["White", "Black"];
+const POWERS = [["pawn", 1], ["knight", 2], ["diagonal", 3], ["orthogonal", 4], ["king", 6]];
+const LABELS = { classic: "Classic", chessz: "ChessZ" };
+const TITLES = {
+  classic: ["Chess", "Standard chess rules. Checkmate wins, and stalemate is a draw."],
+  chessz: ["ChessZ", "Every piece moves like any piece your side still has. Trap your opponent’s final piece."]
+};
+const LEVELS = {
+  easy: { budget: 400, profile: { depth: 1, noise: 600, slip: 0.4, quiescence: false } },
+  medium: { budget: 1200, profile: { depth: 2, noise: 200, slip: 0.1, quiescence: true } },
+  hard: { budget: 4000, profile: {} }
+};
+let game, selected = null, choices = [], castling = false, worker = null, net = null;
+
+function note(message) {
+  $("lobbyNote").textContent = message;
+}
+
+function vsAI() {
+  return $("mode").value === "ai";
+}
+
+function human() {
+  return Number($("color").value);
+}
+
+function aiToMove() {
+  return vsAI() && !game.result && game.position.turn !== human();
+}
+
+function newGame() {
+  stopThinking();
+  const back = [4, 2, 3, 5, 6, 3, 2, 4];
+  const board = [...back.map(p => -p), ...Array(8).fill(-1), ...Array(32).fill(0), ...Array(8).fill(1), ...back];
+  game = {
+    position: engine.createPosition(board, 0, $("variant").value === "classic"),
+    past: [], seen: {}, quiet: 0, last: null, result: ""
+  };
+  game.seen[board.join() + 0] = 1;
+  selected = null;
+  choices = [];
+  castling = false;
+  render();
+  think();
+}
+
+function play(move, remote = false) {
+  const { position } = game;
+  const mover = position.turn;
+  const { past, ...state } = game;
+  past.push(JSON.stringify(state));
+  const resets = engine.victims(position, move).length > 0 || Math.abs(position.board[(move >> 6) & 63]) === 1;
+  engine.apply(position, move);
+  game.quiet = resets ? 0 : game.quiet + 1;
+  game.last = move;
+
+  const key = position.board.join() + position.turn;
+  game.seen[key] = (game.seen[key] || 0) + 1;
+
+  const result = engine.outcome(position, mover);
+  if (result === "win") {
+    const check = !position.classic && engine.escapes(position).length > 0;
+    game.result = `${NAMES[mover]} wins. ${check ? "Check, with no checkmate possible." : "Checkmate."}`;
+  } else if (!engine.legalMoves(position, true).length) game.result = "Draw. No legal moves.";
+  else if (game.seen[key] >= 3) game.result = "Draw by repetition.";
+  else if (game.quiet >= 100) game.result = "Draw. 50 moves each without progress.";
+
+  selected = null;
+  choices = [];
+  castling = false;
+  if (net?.started && !remote) sendGame(net, { t: "move", n: game.past.length, move });
+  render();
+  think();
+}
+
+function showScore(score) {
+  const decided = Math.abs(score) > 999000;
+  const share = decided ? (score > 0 ? 100 : 0) : 50 + 50 * Math.tanh(score / 1500);
+  $("fill").style.height = share + "%";
+  $("score").textContent = decided ? (score > 0 ? "W#" : "B#") : (score > 0 ? "+" : "") + (score / 300).toFixed(1);
+}
+
+function stopThinking() {
+  if (worker instanceof Worker) worker.terminate();
+  clearTimeout(worker?.timer);
+  worker = null;
+}
+
+function think() {
+  stopThinking();
+  if (game.result) {
+    const winner = 1 - game.position.turn;
+    showScore(game.result.startsWith("Draw") ? 0 : winner === 0 ? 1000000 : -1000000);
+    return;
+  }
+  const moving = aiToMove();
+  const level = LEVELS[$("level").value];
+  const args = [
+    game.position.board, game.position.turn,
+    moving ? level.budget : 700, game.seen,
+    moving ? level.profile : {}, game.position.classic
+  ];
+  const finish = ({ move, score }) => {
+    stopThinking();
+    showScore(score);
+    if (moving) play(move);
+  };
+  const local = () => {
+    worker = { timer: setTimeout(() => finish(engine.findBest(...args)), 60) };
+  };
+  try {
+    const source = `const engine=(${createEngine})();onmessage=e=>postMessage(engine.findBest(...e.data))`;
+    const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+    worker = new Worker(url);
+    worker.onmessage = ({ data }) => finish(data);
+    worker.onerror = () => {
+      stopThinking();
+      local();
+    };
+    worker.postMessage(args);
+  } catch {
+    local();
+  }
+}
+
+function statusText() {
+  const { position, result } = game;
+  if (result) return result;
+  if (!net) return aiToMove() ? "AI is thinking…" : `${NAMES[position.turn]} to move`;
+  if (!relays.length) return "Connection lost";
+  if (!net.started) return net.note;
+  if (net.away) return "Opponent disconnected";
+  return position.turn === net.color ? "Your move" : "Opponent’s move";
+}
+
+function render() {
+  const { position, last } = game;
+  const classic = position.classic;
+  const flipped = net ? net.color === 1 : vsAI() && human() === 1;
+  const moves = selected === null ? [] : engine.legalMoves(position, true)
+    .filter(m => ((m >> 6) & 63) === selected && (classic || engine.isCastle(m) === castling));
+  const squares = [];
+
+  for (let i = 0; i < 64; i++) {
+    const index = flipped ? 63 - i : i;
+    const piece = position.board[index];
+    const side = sideOf(piece);
+    const button = document.createElement("button");
+    const flags = {
+      shaded: (((index >> 3) + index) & 1) === 1,
+      last: last !== null && (index === ((last >> 6) & 63) || index === (last & 63)),
+      selected: index === selected,
+      target: moves.some(m => (m & 63) === index),
+      special: moves.some(m => (m & 63) === index && ((m >> 12) & 3)),
+      occupied: piece !== 0,
+      danger: engine.threatened(position, index)
+    };
+    button.className = "square " + Object.keys(flags).filter(name => flags[name]).join(" ");
+    if (piece) {
+      const glyph = document.createElement("span");
+      glyph.className = side ? "black" : "white";
+      glyph.textContent = GLYPHS[Math.abs(piece)] + "\uFE0E";
+      button.append(glyph);
+    }
+    button.setAttribute("aria-label", `${"abcdefgh"[index & 7]}${8 - (index >> 3)}`);
+    button.onclick = () => select(index);
+    squares.push(button);
+  }
+  $("board").replaceChildren(...squares);
+
+  $("panel0").hidden = $("panel1").hidden = classic;
+  for (const side of [0, 1]) {
+    const power = engine.abilities(position.counts[side]);
+    $("powers" + side).innerHTML = POWERS
+      .map(([name, type]) => `<span class="power ${power[name] ? "" : "lost"}" title="${name}">${GLYPHS[type]}&#xFE0E;</span>`)
+      .join("");
+  }
+
+  const [title, blurb] = TITLES[classic ? "classic" : "chessz"];
+  $("title").textContent = title;
+  $("blurb").textContent = blurb;
+  document.title = title;
+
+  $("choices").replaceChildren(...choices.map(move => {
+    const button = document.createElement("button");
+    const taken = engine.victims(position, move).length;
+    const partner = move >> 14;
+    const piece = ["", "pawn", "knight", "bishop", "rook", "queen", "king"][Math.abs(position.board[partner])];
+    const names = ["Move", "En passant", `Castle with ${piece} on ${"abcdefgh"[partner & 7]}${8 - (partner >> 3)}`];
+    button.textContent = names[(move >> 12) & 3] + (taken ? `, takes ${taken}` : "");
+    button.onclick = () => play(move);
+    return button;
+  }));
+  if (selected !== null && !classic && !net) {
+    const toggle = document.createElement("button");
+    toggle.textContent = castling ? "Cancel castling" : "Castle with this piece";
+    toggle.onclick = () => {
+      castling = !castling;
+      choices = [];
+      render();
+    };
+    $("choices").prepend(toggle);
+  }
+
+  $("status").textContent = statusText();
+  $("color").disabled = !vsAI();
+  $("level").disabled = !vsAI();
+  for (const id of ["mode", "variant", "undo", "restart"]) $(id).disabled = Boolean(net);
+  $("leave").hidden = !net;
+}
+
+function select(index) {
+  if (game.result || aiToMove() || (net && (!net.started || game.position.turn !== net.color))) return;
+  const { position } = game;
+  if (selected !== null) {
+    const matches = engine.legalMoves(position, true).filter(m => ((m >> 6) & 63) === selected
+      && (m & 63) === index
+      && (position.classic || engine.isCastle(m) === castling));
+    if (matches.length === 1) return play(matches[0]);
+    if (matches.length) {
+      choices = matches;
+      return render();
+    }
+  }
+  choices = [];
+  castling = false;
+  const piece = position.board[index];
+  selected = piece && sideOf(piece) === position.turn ? index : null;
+  render();
+}
+
+function undo() {
+  if (net || !game.past.length) return;
+  stopThinking();
+  const past = game.past;
+  let previous;
+  do {
+    previous = JSON.parse(past.pop());
+  } while (vsAI() && previous.position.turn !== human() && past.length);
+  game = { ...previous, past };
+  selected = null;
+  choices = [];
+  castling = false;
+  render();
+  think();
+}
+
+function sideOf(piece) {
+  return piece > 0 ? 0 : 1;
+}
+
+$("variant").onchange = newGame;
+$("mode").onchange = newGame;
+$("color").onchange = newGame;
+$("restart").onclick = newGame;
+$("undo").onclick = undo;
+$("manual").onclick = () => $("rules").showModal();
+$("online").onclick = () => {
+  $("lobby").showModal();
+  openLobby();
+};
+$("leave").onclick = leaveOnline;
+
+const RELAYS = [
+  "wss://5txteodev.hfhdgsvdhsbsfjbfbfhdvd.links.gointospace.app/wisp/",
+  "wss://5update.9update.update.eeeehgvjf.links.gointospace.app/wisp/",
+  "wss://5www.www.update.qdpzewwwww.first.links.gointospace.app/wisp/",
+  "wss://67.links.gointospace.app/wisp/",
+  "wss://93.links.gointospace.app/wisp/",
+  "wss://update.links.gointospace.app/wisp/",
+  "wss://www.links.gointospace.app/wisp/",
+  "wss://ace.lrga.space/wisp/",
+  "wss://admin.proxy.hydrovolter.com/scramjet/wisp/",
+  "wss://admin.proxy.hydrovolter.com/wisp/",
+  "wss://anura.pro/wisp/",
+  "wss://bare-server.fly.dev/wisp/",
+  "wss://beta.terbiumon.top/wisp/",
+  "wss://casadipizzagallowayohio.com/wisp/",
+  "wss://opal.crllect.dev/wisp/",
+  "wss://terbiumon.top/wisp/",
+  "wss://ubg-site-wisp.onrender.com/wisp/",
+  "wss://vps-048449e5.vps.ovh.us/wisp/",
+  "wss://wisp.freewisp.org/wisp/",
+  "wss://wisp.terbiumon.top/wisp/",
+  "wss://wisp.webmc.fun/wisp/",
+  "wss://wisp.webmc.xyz/wisp/",
+  "wss://wisp-asia.plutoniumnet.work/wisp/",
+  "wss://wisp-europe.plutoniumnet.work/wisp/",
+  "wss://wisp.plutoniumnet.work/wisp/",
+  "wss://eu-central.wisp.q13x.com/wisp/",
+  "wss://se-asia.wisp.q13x.com/wisp/",
+  "wss://us-east.wisp.q13x.com/wisp/",
+  "wss://us-west.wisp.q13x.com/wisp/"
+];
+const BROKER = { host: "broker.hivemq.com", port: 1883 };
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const STALE = 9000;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+let relays = [];
+let connecting = null;
+let lobby = null;
+
+const toBase64 = bytes => btoa(String.fromCharCode(...bytes));
+const fromBase64 = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
+const toHex = bytes => [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+const utf8 = value => {
+  const bytes = encoder.encode(value);
+  return [bytes.length >> 8, bytes.length & 255, ...bytes];
+};
+
+function randomCode(length) {
+  let code = "";
+  while (code.length < length) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(length))) {
+      if (byte < 248 && code.length < length) code += ALPHABET[byte % 62];
+    }
+  }
+  return code;
+}
+
+function remember(set, key) {
+  set.add(key);
+  if (set.size > 400) set.delete(set.values().next().value);
+}
+
+async function digest(value) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+}
+
+async function keyFor(secret) {
+  return crypto.subtle.importKey("raw", await digest("key:" + secret), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+async function topicFor(secret) {
+  return "chessz/" + toHex(await digest("topic:" + secret)).slice(0, 32);
+}
+
+async function seal(key, payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = encoder.encode(JSON.stringify({ k: randomCode(8), ...payload }));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain));
+  const out = new Uint8Array(12 + body.length);
+  out.set(iv);
+  out.set(body, 12);
+  return toBase64(out);
+}
+
+async function unseal(key, value) {
+  try {
+    const raw = fromBase64(value);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, key, raw.slice(12));
+    return JSON.parse(decoder.decode(plain));
+  } catch {
+    return null;
+  }
+}
+
+function mqttPacket(header, body) {
+  const length = [];
+  let left = body.length;
+  do {
+    const digit = left % 128;
+    left = Math.floor(left / 128);
+    length.push(left ? digit | 128 : digit);
+  } while (left);
+  return new Uint8Array([header, ...length, ...body]);
+}
+
+function wispFrame(type, payload) {
+  const frame = new Uint8Array(5 + payload.length);
+  frame[0] = type;
+  new DataView(frame.buffer).setUint32(1, 1, true);
+  frame.set(payload, 5);
+  return frame;
+}
+
+class Link {
+  constructor(url) {
+    this.url = url;
+    this.socket = null;
+    this.buffer = new Uint8Array(0);
+    this.handlers = new Map();
+    this.live = false;
+    this.onlost = null;
+  }
+
+  open() {
+    return new Promise((resolve, reject) => {
+      const socket = (this.socket = new WebSocket(this.url));
+      socket.binaryType = "arraybuffer";
+      const timer = setTimeout(() => this.fail("Timed out"), 10000);
+      this.fail = reason => {
+        clearTimeout(timer);
+        this.close();
+        reject(new Error(reason));
+      };
+      this.accept = () => {
+        clearTimeout(timer);
+        this.live = true;
+        this.pinger = setInterval(() => this.send(mqttPacket(0xc0, [])), 20000);
+        resolve();
+      };
+
+      socket.onopen = () => {
+        const host = encoder.encode(BROKER.host);
+        const connect = new Uint8Array(3 + host.length);
+        connect[0] = 1;
+        new DataView(connect.buffer).setUint16(1, BROKER.port, true);
+        connect.set(host, 3);
+        socket.send(wispFrame(1, connect));
+        this.send(mqttPacket(0x10, [...utf8("MQTT"), 4, 2, 0, 30, ...utf8(randomCode(16))]));
+      };
+      socket.onerror = () => this.fail("Unreachable");
+      socket.onclose = () => (this.live ? this.lost() : this.fail("Closed"));
+      socket.onmessage = ({ data }) => {
+        const frame = new Uint8Array(data);
+        if (frame[0] === 2) this.feed(frame.subarray(5));
+        else if (frame[0] === 4 && !this.live) this.fail("Refused");
+      };
+    });
+  }
+
+  send(bytes) {
+    if (this.live && this.socket.readyState === 1) this.socket.send(wispFrame(2, bytes));
+  }
+
+  feed(chunk) {
+    const merged = new Uint8Array(this.buffer.length + chunk.length);
+    merged.set(this.buffer);
+    merged.set(chunk, this.buffer.length);
+    this.buffer = merged;
+    while (this.buffer.length > 1) {
+      let size = 0, shift = 0, index = 1, byte;
+      do {
+        if (index >= this.buffer.length) return;
+        byte = this.buffer[index++];
+        size += (byte & 127) << shift;
+        shift += 7;
+      } while (byte & 128);
+      if (this.buffer.length < index + size) return;
+      const kind = this.buffer[0] >> 4;
+      const body = this.buffer.slice(index, index + size);
+      this.buffer = this.buffer.slice(index + size);
+      this.handle(kind, body);
+    }
+  }
+
+  handle(kind, body) {
+    if (kind === 2) return body[1] === 0 ? this.accept() : this.fail("Relay refused");
+    if (kind === 3) {
+      const length = (body[0] << 8) | body[1];
+      const topic = decoder.decode(body.subarray(2, 2 + length));
+      this.handlers.get(topic)?.(decoder.decode(body.subarray(2 + length)));
+    }
+  }
+
+  subscribe(topic, handler) {
+    this.handlers.set(topic, handler);
+    this.send(mqttPacket(0x82, [0, 1, ...utf8(topic), 0]));
+  }
+
+  unsubscribe(topic) {
+    this.handlers.delete(topic);
+    this.send(mqttPacket(0xa2, [0, 2, ...utf8(topic)]));
+  }
+
+  publish(topic, message) {
+    this.send(mqttPacket(0x30, [...utf8(topic), ...encoder.encode(message)]));
+  }
+
+  lost() {
+    this.close();
+    this.onlost?.();
+  }
+
+  close() {
+    clearInterval(this.pinger);
+    this.live = false;
+    if (this.socket) {
+      this.socket.onclose = null;
+      this.socket.close();
+    }
+  }
+}
+
+function connectRelays() {
+  connecting ??= (async () => {
+    const results = await Promise.allSettled(RELAYS.map(async url => {
+      const link = new Link(url);
+      const started = performance.now();
+      await link.open();
+      return { url, link, ping: performance.now() - started };
+    }));
+    relays = results.filter(result => result.status === "fulfilled").map(result => result.value);
+    for (const relay of relays) relay.link.onlost = () => dropRelay(relay);
+  })();
+  return connecting;
+}
+
+function dropRelay(relay) {
+  relays = relays.filter(item => item !== relay);
+  if (net && net.relay === relay) net.relay = pickRelay();
+  updateCensus();
+  render();
+}
+
+function pickRelay() {
+  return [...relays].sort((a, b) => a.ping - b.ping)[0] ?? null;
+}
+
+function publish(topic, sealed) {
+  for (const relay of relays) relay.link.publish(topic, sealed);
+}
+
+function closeMesh() {
+  if (net) return;
+  clearInterval(lobby?.timer);
+  lobby = null;
+  for (const relay of relays) relay.link.close();
+  relays = [];
+  connecting = null;
+  $("census").textContent = "Offline";
+  updateQueueButtons();
+}
+
+async function openLobby() {
+  if (lobby) return;
+  note("Connecting to relays…");
+  await connectRelays();
+  if (lobby) return;
+  if (!relays.length) return note("No relays reachable");
+  const session = {
+    id: randomCode(12),
+    key: await keyFor("lobby"),
+    topic: await topicFor("lobby"),
+    peers: new Map(),
+    seen: new Set(),
+    queued: null,
+    pair: null,
+    publicKey: null,
+    offered: null,
+    timer: null
+  };
+  lobby = session;
+  for (const relay of relays) relay.link.subscribe(session.topic, payload => receiveLobby(payload));
+  session.timer = setInterval(beat, 2500);
+  note(`Live on ${relays.length} relays`);
+  beat();
+}
+
+async function beat() {
+  const session = lobby;
+  if (!session) return;
+  const sealed = await seal(session.key, {
+    t: "here", id: session.id, queued: session.queued, pk: session.publicKey
+  });
+  if (lobby !== session) return;
+  publish(session.topic, sealed);
+  matchmake();
+  updateCensus();
+}
+
+function updateCensus() {
+  if (!lobby) return;
+  for (const [id, peer] of lobby.peers) {
+    if (Date.now() - peer.seen >= STALE) lobby.peers.delete(id);
+  }
+  const peers = [...lobby.peers.values()];
+  const queued = variant => peers.filter(peer => peer.queued === variant).length + (lobby.queued === variant ? 1 : 0);
+  $("census").textContent = `${peers.length + 1} online · ${queued("classic")} in Classic queue · ${queued("chessz")} in ChessZ queue`;
+  updateQueueButtons();
+}
+
+function updateQueueButtons() {
+  for (const variant of ["classic", "chessz"]) {
+    const button = $(variant === "classic" ? "queueClassic" : "queueChessz");
+    button.textContent = lobby?.queued === variant ? `Leave ${LABELS[variant]} queue` : `Queue ${LABELS[variant]}`;
+    button.disabled = !lobby || Boolean(net);
+  }
+}
+
+async function queue(variant) {
+  const session = lobby;
+  if (!session) return;
+  if (session.queued === variant) {
+    session.queued = null;
+    session.offered = null;
+    note("Left the queue.");
+  } else {
+    const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
+    if (lobby !== session) return;
+    session.pair = pair;
+    session.publicKey = toBase64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+    session.queued = variant;
+    session.offered = null;
+    note(`Searching for a ${LABELS[variant]} opponent…`);
+  }
+  updateQueueButtons();
+  beat();
+}
+
+async function receiveLobby(payload) {
+  const session = lobby;
+  const message = session && await unseal(session.key, payload);
+  if (!message || lobby !== session || session.seen.has(message.k)) return;
+  remember(session.seen, message.k);
+  if (message.t === "here" && message.id !== session.id) {
+    session.peers.set(message.id, { seen: Date.now(), queued: message.queued ?? null, pk: message.pk });
+    updateCensus();
+    matchmake();
+  }
+  if (message.t === "offer" && message.to === session.id && session.queued === message.variant) {
+    accept(message, session);
+  }
+}
+
+async function sharedKey(session, publicKey) {
+  const peer = await crypto.subtle.importKey("raw", fromBase64(publicKey), { name: "ECDH", namedCurve: "P-256" }, false, []);
+  return crypto.subtle.deriveKey(
+    { name: "ECDH", public: peer },
+    session.pair.privateKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+function matchmake() {
+  const session = lobby;
+  if (!session?.queued) return;
+  const waiting = [...session.peers]
+    .filter(([, peer]) => peer.queued === session.queued && peer.pk && Date.now() - peer.seen < STALE)
+    .map(([id]) => id);
+  const order = [...waiting, session.id].sort();
+  const index = order.indexOf(session.id);
+  const partner = order[index + 1];
+  if (index % 2 === 0 && partner && session.offered !== partner) invite(partner);
+}
+
+async function invite(partnerId) {
+  const session = lobby;
+  const variant = session.queued;
+  session.offered = partnerId;
+  try {
+    const gid = randomCode(32);
+    const color = Math.random() < 0.5 ? 0 : 1;
+    const shared = await sharedKey(session, session.peers.get(partnerId).pk);
+    const box = await seal(shared, { gid, color, variant });
+    if (lobby !== session || session.queued !== variant) return;
+    const offer = { t: "offer", to: partnerId, pk: session.publicKey, box, variant };
+    publish(session.topic, await seal(session.key, offer));
+    startGame({ gid, color: 1 - color, variant });
+  } catch {
+    session.offered = null;
+  }
+}
+
+async function accept(message, session) {
+  try {
+    const data = await unseal(await sharedKey(session, message.pk), message.box);
+    if (!data || lobby !== session || session.queued !== data.variant) return;
+    if (!/^[A-Za-z0-9]{32}$/.test(data.gid)) return;
+    startGame({ gid: data.gid, color: data.color, variant: data.variant });
+  } catch {
+    return;
+  }
+}
+
+async function startGame({ gid, color, variant, hosting = false }) {
+  if (net) return;
+  await connectRelays();
+  if (net) return;
+  if (!relays.length) return note("No relays reachable");
+  const session = {
+    gid,
+    color,
+    variant,
+    id: randomCode(12),
+    key: await keyFor(gid),
+    topic: await topicFor(gid),
+    started: false,
+    away: false,
+    lastSeen: 0,
+    opponent: null,
+    seen: new Set(),
+    relay: null,
+    timer: null,
+    note: hosting ? "Waiting for your opponent…" : "Connecting…"
+  };
+  if (lobby) {
+    lobby.queued = null;
+    lobby.offered = null;
+  }
+  net = session;
+  session.relay = pickRelay();
+  $("variant").value = variant;
+  $("mode").value = "online";
+  newGame();
+  for (const relay of relays) relay.link.subscribe(session.topic, payload => receiveGame(session, payload));
+  session.timer = setInterval(() => heartbeat(session), 2000);
+  heartbeat(session);
+  if (hosting) {
+    $("invite").value = `${location.href.split(/[?#]/)[0]}?chessz/gameid=${gid}&variant=${variant}`;
+    note("Share the link. The game starts when they join.");
+  } else {
+    $("lobby").close();
+  }
+  updateQueueButtons();
+}
+
+async function sendGame(session, body) {
+  if (!relays.includes(session.relay)) session.relay = pickRelay();
+  if (!session.relay) return;
+  const sealed = await seal(session.key, { ...body, from: session.id });
+  session.relay?.link.publish(session.topic, sealed);
+}
+
+function heartbeat(session) {
+  if (net !== session) {
+    clearInterval(session.timer);
+    return;
+  }
+  sendGame(session, { t: "beat", variant: session.variant });
+  const away = session.started && Date.now() - session.lastSeen > 15000;
+  if (away !== session.away) {
+    session.away = away;
+    render();
+  }
+}
+
+async function receiveGame(session, payload) {
+  const message = await unseal(session.key, payload);
+  if (!message || net !== session || message.from === session.id || session.seen.has(message.k)) return;
+  remember(session.seen, message.k);
+  session.opponent ??= message.from;
+  if (message.from !== session.opponent) return;
+  session.lastSeen = Date.now();
+  session.away = false;
+  if (!session.started) {
+    session.started = true;
+    if (message.variant && message.variant !== session.variant) {
+      session.variant = message.variant;
+      $("variant").value = message.variant;
+      newGame();
+    }
+    sendGame(session, { t: "beat", variant: session.variant });
+  }
+  if (message.t === "move") applyRemote(session, message);
+  render();
+}
+
+function applyRemote(session, message) {
+  const { position } = game;
+  if (message.n !== game.past.length + 1 || position.turn === session.color || game.result) return;
+  if (engine.legalMoves(position, true).includes(message.move)) play(message.move, true);
+}
+
+function leaveOnline() {
+  if (!net) return;
+  const session = net;
+  net = null;
+  clearInterval(session.timer);
+  for (const relay of relays) relay.link.unsubscribe(session.topic);
+  $("invite").value = "";
+  $("mode").value = "ai";
+  closeMesh();
+  newGame();
+}
+
+function joinFromInput() {
+  const gid = $("code").value.trim().replace(/^.*gameid=/, "").replace(/&.*$/, "");
+  if (!/^[A-Za-z0-9]{32}$/.test(gid)) return note("Enter a valid 32-character game code or invite link");
+  startGame({ gid, color: 1, variant: $("variant").value });
+}
+
+$("queueClassic").onclick = () => queue("classic");
+$("queueChessz").onclick = () => queue("chessz");
+$("host").onclick = () => startGame({ gid: randomCode(32), color: 0, variant: $("variant").value, hosting: true });
+$("join").onclick = joinFromInput;
+$("lobby").onclose = () => {
+  if (!net) closeMesh();
+};
+
+newGame();
+const joinLink = /gameid=([A-Za-z0-9]{32})/.exec(location.search);
+if (joinLink) {
+  const variant = /variant=(classic|chessz)/.exec(location.search)?.[1] ?? $("variant").value;
+  startGame({ gid: joinLink[1], color: 1, variant });
+}
+
+</script>
+</body>
+</html>
