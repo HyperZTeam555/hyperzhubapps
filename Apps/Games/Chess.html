@@ -927,6 +927,7 @@ $("online").onclick = () => {
 };
 $("leave").onclick = leaveOnline;
 
+/* NET-BEGIN */
 const RELAYS = [
   "wss://5txteodev.hfhdgsvdhsbsfjbfbfhdvd.links.gointospace.app/wisp/",
   "wss://5update.9update.update.eeeehgvjf.links.gointospace.app/wisp/",
@@ -1050,13 +1051,17 @@ class Link {
     this.handlers = new Map();
     this.live = false;
     this.onlost = null;
+    this.onpong = null;
+    this.greeted = false;
   }
 
-  open() {
+  open(mode = "A") {
     return new Promise((resolve, reject) => {
+      this.buffer = new Uint8Array(0);
+      this.greeted = false;
       const socket = (this.socket = new WebSocket(this.url));
       socket.binaryType = "arraybuffer";
-      const timer = setTimeout(() => this.fail("Timed out"), 4000);
+      const timer = setTimeout(() => this.fail("Timed out"), 5000);
       this.fail = reason => {
         clearTimeout(timer);
         this.close();
@@ -1076,20 +1081,48 @@ class Link {
         new DataView(connect.buffer).setUint16(1, BROKER.port, true);
         connect.set(host, 3);
         socket.send(wispFrame(1, connect));
-        this.send(mqttPacket(0x10, [...utf8("MQTT"), 4, 2, 0, 30, ...utf8(randomCode(16))]));
+        // The MQTT CONNECT packet must ride a raw wisp DATA frame right away;
+        // this.send() would drop it while live is still false and the relay would time out.
+        if (mode === "A") this.greet();
       };
       socket.onerror = () => this.fail("Unreachable");
       socket.onclose = () => (this.live ? this.lost() : this.fail("Closed"));
       socket.onmessage = ({ data }) => {
         const frame = new Uint8Array(data);
         if (frame[0] === 2) this.feed(frame.subarray(5));
-        else if (frame[0] === 4 && !this.live) this.fail("Refused");
+        else if (frame[0] === 3 && mode === "B") this.greet();
+        else if (frame[0] === 4) this.live ? this.lost() : this.fail("Refused");
       };
     });
   }
 
+  greet() {
+    if (this.greeted || !this.socket || this.socket.readyState !== 1) return;
+    this.greeted = true;
+    this.raw(mqttPacket(0x10, [...utf8("MQTT"), 4, 2, 0, 30, ...utf8(randomCode(16))]));
+  }
+
   send(bytes) {
-    if (this.live && this.socket.readyState === 1) this.socket.send(wispFrame(2, bytes));
+    if (this.live && this.socket.readyState === 1) this.raw(bytes);
+  }
+
+  raw(bytes) {
+    if (this.socket && this.socket.readyState === 1) this.socket.send(wispFrame(2, bytes));
+  }
+
+  ping() {
+    return new Promise(resolve => {
+      const started = performance.now();
+      const previous = this.onpong;
+      const done = value => {
+        clearTimeout(timer);
+        this.onpong = previous;
+        resolve(value);
+      };
+      const timer = setTimeout(() => done(null), 1500);
+      this.onpong = () => done(Math.round(performance.now() - started));
+      this.send(mqttPacket(0xc0, []));
+    });
   }
 
   feed(chunk) {
@@ -1115,6 +1148,7 @@ class Link {
 
   handle(kind, body) {
     if (kind === 2) return body[1] === 0 ? this.accept() : this.fail("Relay refused");
+    if (kind === 13) return this.onpong?.();
     if (kind === 3) {
       const length = (body[0] << 8) | body[1];
       const topic = decoder.decode(body.subarray(2, 2 + length));
@@ -1151,29 +1185,47 @@ class Link {
   }
 }
 
-const RELAY_TARGET = 4;
-const RELAY_BATCH = 6;
+let lastSweep = 0;
+let sweepId = 0;
 
+// Open one relay and measure its real round trip (MQTT PINGREQ -> PINGRESP
+// through the tunnel). Some relays only accept data once they have answered
+// the wisp CONTINUE, so mode B is the fallback for those.
+async function testRelay(url) {
+  const link = new Link(url);
+  const started = performance.now();
+  try {
+    await link.open("A");
+  } catch {
+    await link.open("B");
+  }
+  const rtt = await link.ping();
+  const ping = rtt ?? Math.round(performance.now() - started);
+  return { url, id: toHex(await digest(url)).slice(0, 8), link, ping };
+}
+
+// Every relay is tested at the same time, then all working ones are kept,
+// sorted fastest first. No batches, no order, no fixed target.
 function connectRelays() {
-  connecting ??= (async () => {
-    const found = [];
-    const queue = [...RELAYS].sort(() => Math.random() - 0.5);
-    while (found.length < RELAY_TARGET && queue.length) {
-      const batch = queue.splice(0, RELAY_BATCH);
-      await Promise.all(batch.map(async url => {
-        const link = new Link(url);
-        const started = performance.now();
-        try {
-          await link.open();
-          if (found.length < RELAY_TARGET) found.push({ url, link, ping: performance.now() - started });
-          else link.close();
-        } catch {
-          return;
-        }
-      }));
+  if (connecting) return connecting;
+  if (relays.length) return Promise.resolve();
+  connecting = (async () => {
+    const stamp = ++sweepId;
+    lastSweep = Date.now();
+    const tested = await Promise.allSettled(RELAYS.map(url => testRelay(url)));
+    if (stamp !== sweepId) return;
+    const found = tested
+      .filter(result => result.status === "fulfilled")
+      .map(result => result.value)
+      .sort((a, b) => a.ping - b.ping);
+    relays = found;
+    for (const relay of relays) {
+      relay.subs = new Set();
+      relay.link.onlost = () => dropRelay(relay);
     }
-    relays = found.sort((a, b) => a.ping - b.ping);
-    for (const relay of relays) relay.link.onlost = () => dropRelay(relay);
+    connecting = null;
+    resubscribeAll();
+    updateCensus();
   })();
   return connecting;
 }
@@ -1181,12 +1233,27 @@ function connectRelays() {
 function dropRelay(relay) {
   relays = relays.filter(item => item !== relay);
   if (net && net.relay === relay) net.relay = pickRelay();
+  if (!relays.length && Date.now() - lastSweep > 8000) connectRelays();
   updateCensus();
   render();
 }
 
 function pickRelay() {
-  return [...relays].sort((a, b) => a.ping - b.ping)[0] ?? null;
+  return relays[0] ?? null;
+}
+
+function subscribeTopic(relay, topic, handler) {
+  if (relay.subs.has(topic)) return;
+  relay.subs.add(topic);
+  relay.link.subscribe(topic, handler);
+}
+
+function resubscribeAll() {
+  if (lobby) for (const relay of relays) subscribeTopic(relay, lobby.topic, payload => receiveLobby(payload));
+  if (net) {
+    const session = net;
+    for (const relay of relays) subscribeTopic(relay, session.topic, payload => receiveGame(session, payload));
+  }
 }
 
 function publish(topic, sealed) {
@@ -1195,6 +1262,7 @@ function publish(topic, sealed) {
 
 function closeMesh() {
   if (net) return;
+  sweepId++;
   clearInterval(lobby?.timer);
   lobby = null;
   for (const relay of relays) relay.link.close();
@@ -1223,9 +1291,9 @@ async function openLobby() {
     timer: null
   };
   lobby = session;
-  for (const relay of relays) relay.link.subscribe(session.topic, payload => receiveLobby(payload));
+  resubscribeAll();
   session.timer = setInterval(beat, 2500);
-  note(`Live on ${relays.length} relays`);
+  note(`Live on ${relays.length} relays (best ping ${relays[0]?.ping ?? "?"} ms)`);
   beat();
 }
 
@@ -1233,7 +1301,8 @@ async function beat() {
   const session = lobby;
   if (!session) return;
   const sealed = await seal(session.key, {
-    t: "here", id: session.id, queued: session.queued, pk: session.publicKey
+    t: "here", id: session.id, queued: session.queued, pk: session.publicKey,
+    rs: relays.slice(0, 20).map(relay => [relay.id, relay.ping])
   });
   if (lobby !== session) return;
   publish(session.topic, sealed);
@@ -1286,7 +1355,7 @@ async function receiveLobby(payload) {
   if (!message || lobby !== session || session.seen.has(message.k)) return;
   remember(session.seen, message.k);
   if (message.t === "here" && message.id !== session.id) {
-    session.peers.set(message.id, { seen: Date.now(), queued: message.queued ?? null, pk: message.pk });
+    session.peers.set(message.id, { seen: Date.now(), queued: message.queued ?? null, pk: message.pk, rs: message.rs ?? null });
     updateCensus();
     matchmake();
   }
@@ -1306,6 +1375,21 @@ async function sharedKey(session, publicKey) {
   );
 }
 
+// The relay both players can reach with the lowest combined ping — this is
+// the relay the person you queued with is on, so the game rides it too.
+function bestCommonRelay(peer) {
+  if (!peer?.rs?.length) return null;
+  const own = new Map(relays.map(relay => [relay.id, relay]));
+  let best = null;
+  for (const [id, ping] of peer.rs) {
+    const relay = own.get(id);
+    if (!relay) continue;
+    const total = relay.ping + ping;
+    if (!best || total < best.total || (total === best.total && id < best.relay.id)) best = { relay, total };
+  }
+  return best?.relay ?? null;
+}
+
 function matchmake() {
   const session = lobby;
   if (!session?.queued) return;
@@ -1315,22 +1399,24 @@ function matchmake() {
   const order = [...waiting, session.id].sort();
   const index = order.indexOf(session.id);
   const partner = order[index + 1];
-  if (index % 2 === 0 && partner && session.offered !== partner) invite(partner);
+  if (index % 2 === 0 && partner && (session.offered !== partner || Date.now() - session.offeredAt > 6000)) invite(partner);
 }
 
 async function invite(partnerId) {
   const session = lobby;
   const variant = session.queued;
   session.offered = partnerId;
+  session.offeredAt = Date.now();
   try {
     const gid = randomCode(32);
     const color = Math.random() < 0.5 ? 0 : 1;
+    const primary = bestCommonRelay(session.peers.get(partnerId));
     const shared = await sharedKey(session, session.peers.get(partnerId).pk);
     const box = await seal(shared, { gid, color, variant });
     if (lobby !== session || session.queued !== variant) return;
-    const offer = { t: "offer", to: partnerId, pk: session.publicKey, box, variant };
+    const offer = { t: "offer", to: partnerId, from: session.id, pk: session.publicKey, box, variant };
     publish(session.topic, await seal(session.key, offer));
-    startGame({ gid, color: 1 - color, variant });
+    startGame({ gid, color: 1 - color, variant, primary });
   } catch {
     session.offered = null;
   }
@@ -1341,13 +1427,13 @@ async function accept(message, session) {
     const data = await unseal(await sharedKey(session, message.pk), message.box);
     if (!data || lobby !== session || session.queued !== data.variant) return;
     if (!/^[A-Za-z0-9]{32}$/.test(data.gid)) return;
-    startGame({ gid: data.gid, color: data.color, variant: data.variant });
+    startGame({ gid: data.gid, color: data.color, variant: data.variant, primary: bestCommonRelay(session.peers.get(message.from)) });
   } catch {
     return;
   }
 }
 
-async function startGame({ gid, color, variant, hosting = false }) {
+async function startGame({ gid, color, variant, hosting = false, primary = null }) {
   if (net) return;
   await connectRelays();
   if (net) return;
@@ -1373,11 +1459,11 @@ async function startGame({ gid, color, variant, hosting = false }) {
     lobby.offered = null;
   }
   net = session;
-  session.relay = pickRelay();
+  session.relay = relays.includes(primary) ? primary : pickRelay();
   $("variant").value = variant;
   $("mode").value = "online";
   newGame();
-  for (const relay of relays) relay.link.subscribe(session.topic, payload => receiveGame(session, payload));
+  resubscribeAll();
   session.timer = setInterval(() => heartbeat(session), 2000);
   heartbeat(session);
   if (hosting) {
@@ -1391,9 +1477,11 @@ async function startGame({ gid, color, variant, hosting = false }) {
 
 async function sendGame(session, body) {
   if (!relays.includes(session.relay)) session.relay = pickRelay();
-  if (!session.relay) return;
   const sealed = await seal(session.key, { ...body, from: session.id });
-  session.relay?.link.publish(session.topic, sealed);
+  // The agreed relay (the opponent's) gets it first, every other relay is
+  // redundancy; duplicate copies are dropped by the seen-key check.
+  if (session.relay) session.relay.link.publish(session.topic, sealed);
+  for (const relay of relays) if (relay !== session.relay) relay.link.publish(session.topic, sealed);
 }
 
 function heartbeat(session) {
@@ -1468,6 +1556,7 @@ if (joinLink) {
   const variant = /variant=(classic|chessz)/.exec(location.search)?.[1] ?? $("variant").value;
   startGame({ gid: joinLink[1], color: 1, variant });
 }
+/* NET-END */
 
 </script>
 </body>
