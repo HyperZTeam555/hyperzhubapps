@@ -1056,7 +1056,7 @@ class Link {
     return new Promise((resolve, reject) => {
       const socket = (this.socket = new WebSocket(this.url));
       socket.binaryType = "arraybuffer";
-      const timer = setTimeout(() => this.fail("Timed out"), 10000);
+      const timer = setTimeout(() => this.fail("Timed out"), 4000);
       this.fail = reason => {
         clearTimeout(timer);
         this.close();
@@ -1152,34 +1152,29 @@ class Link {
 }
 
 const RELAY_TARGET = 4;
+const RELAY_BATCH = 6;
 
 function connectRelays() {
-  connecting ??= new Promise(resolve => {
+  connecting ??= (async () => {
     const found = [];
-    let pending = RELAYS.length;
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      relays = found.sort((a, b) => a.ping - b.ping);
-      for (const relay of relays) relay.link.onlost = () => dropRelay(relay);
-      resolve();
-    };
-    for (const url of RELAYS) {
-      const link = new Link(url);
-      const started = performance.now();
-      link.open()
-        .then(() => {
-          if (done) return link.close();
-          found.push({ url, link, ping: performance.now() - started });
-          if (found.length >= RELAY_TARGET) finish();
-        }, () => {})
-        .finally(() => {
-          pending--;
-          if (pending === 0) finish();
-        });
+    const queue = [...RELAYS].sort(() => Math.random() - 0.5);
+    while (found.length < RELAY_TARGET && queue.length) {
+      const batch = queue.splice(0, RELAY_BATCH);
+      await Promise.all(batch.map(async url => {
+        const link = new Link(url);
+        const started = performance.now();
+        try {
+          await link.open();
+          if (found.length < RELAY_TARGET) found.push({ url, link, ping: performance.now() - started });
+          else link.close();
+        } catch {
+          return;
+        }
+      }));
     }
-  });
+    relays = found.sort((a, b) => a.ping - b.ping);
+    for (const relay of relays) relay.link.onlost = () => dropRelay(relay);
+  })();
   return connecting;
 }
 
