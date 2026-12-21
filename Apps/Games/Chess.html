@@ -1151,17 +1151,35 @@ class Link {
   }
 }
 
+const RELAY_TARGET = 4;
+
 function connectRelays() {
-  connecting ??= (async () => {
-    const results = await Promise.allSettled(RELAYS.map(async url => {
+  connecting ??= new Promise(resolve => {
+    const found = [];
+    let pending = RELAYS.length;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      relays = found.sort((a, b) => a.ping - b.ping);
+      for (const relay of relays) relay.link.onlost = () => dropRelay(relay);
+      resolve();
+    };
+    for (const url of RELAYS) {
       const link = new Link(url);
       const started = performance.now();
-      await link.open();
-      return { url, link, ping: performance.now() - started };
-    }));
-    relays = results.filter(result => result.status === "fulfilled").map(result => result.value);
-    for (const relay of relays) relay.link.onlost = () => dropRelay(relay);
-  })();
+      link.open()
+        .then(() => {
+          if (done) return link.close();
+          found.push({ url, link, ping: performance.now() - started });
+          if (found.length >= RELAY_TARGET) finish();
+        }, () => {})
+        .finally(() => {
+          pending--;
+          if (pending === 0) finish();
+        });
+    }
+  });
   return connecting;
 }
 
