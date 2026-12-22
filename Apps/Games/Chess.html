@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Chess</title>
-<meta name="claude:search" content="Chess and ChessZ, a chess variant where every piece can move like any piece still alive on its side. Play two players on one screen, against a computer, or online.">
+<meta name="claude:search" content="Classic chess, Chess960, Antichess, Fog of War, Horde, and ChessZ. Play two players on one screen, against a computer, or online.">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
 <style>
 :root {
@@ -33,8 +33,9 @@ body {
   padding: 20px 12px;
 }
 main { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
-.stage { display: flex; gap: 10px; width: min(100%, 78vh, 632px); min-width: min(100%, 320px); }
+.stage { display: flex; gap: 10px; width: min(100%, 78vh, 632px); min-width: min(100%, 320px); align-self: flex-start; }
 #board {
+  position: relative;
   flex: 1;
   align-self: flex-start;
   display: grid;
@@ -58,6 +59,7 @@ main { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
   font: 9.4cqw/1 "Segoe UI Symbol", "Noto Sans Symbols 2", serif;
 }
 .square.shaded { background: var(--dark); }
+.square.foggy { background-image: repeating-linear-gradient(45deg, #1f1a3316 0 6px, transparent 6px 12px); }
 .square.last { box-shadow: inset 0 0 0 100px #ffb00055; }
 .square.selected { background: var(--accent); }
 .square.danger { background: var(--danger); }
@@ -78,6 +80,15 @@ main { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
 .track { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; width: 18px; overflow: hidden; border: 2px solid var(--ink); border-radius: 6px; background: #241d3d; }
 .track.flipped { justify-content: flex-start; }
 #fill { height: 50%; background: #fff; transition: height .4s; }
+.rail { display: flex; flex-direction: column; gap: 6px; width: 48px; }
+.rail .meter { flex: 1 1 0; min-height: 0; }
+.clock { padding: 6px 2px; border: 2px solid var(--ink); border-radius: 6px; background: var(--panel); font: 700 .78rem/1 ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; text-align: center; }
+.clock.active { background: var(--accent); color: #1f1a33; }
+.clock.low { background: var(--danger); border-color: var(--danger); color: #fff; }
+.promo { position: absolute; z-index: 2; display: flex; flex-direction: column; width: 12.5%; height: 50%; }
+.promoPiece { flex: 1; display: grid; place-items: center; border: 0; padding: 0; background: var(--panel); font: 9cqw/1 "Segoe UI Symbol", "Noto Sans Symbols 2", serif; cursor: pointer; }
+.promoPiece:nth-child(even) { background: var(--light); }
+.promoPiece:hover { background: var(--accent); }
 aside { width: min(100%, 300px); display: flex; flex-direction: column; gap: 14px; }
 h1 { font-size: 3rem; font-weight: 800; letter-spacing: -.04em; line-height: 1; }
 p { color: var(--muted); line-height: 1.45; }
@@ -122,7 +133,11 @@ dialog form button { width: 100%; }
 <body>
 <main>
   <div class="stage">
-    <div class="meter"><div class="track" id="track"><div id="fill"></div></div><span id="score">0.0</span></div>
+    <div class="rail">
+      <div class="clock" id="clockTop"></div>
+      <div class="meter"><div class="track" id="track"><div id="fill"></div></div><span id="score">0.0</span></div>
+      <div class="clock" id="clockBottom"></div>
+    </div>
     <div id="board"></div>
   </div>
   <aside>
@@ -134,7 +149,11 @@ dialog form button { width: 100%; }
     <div class="controls">
       <select id="variant" aria-label="Game variant">
         <option value="classic">Classic Chess</option>
+        <option value="chess960">Chess960</option>
         <option value="chessz">ChessZ</option>
+        <option value="antichess">Antichess</option>
+        <option value="fog">Fog of War</option>
+        <option value="horde">Horde</option>
       </select>
       <select id="mode" aria-label="Game mode">
         <option value="ai">Vs AI</option>
@@ -150,6 +169,12 @@ dialog form button { width: 100%; }
         <option value="medium" selected>Medium</option>
         <option value="hard">Hard</option>
       </select>
+      <select id="clock" aria-label="Time control">
+        <option value="normal">Normal (10m)</option>
+        <option value="blitz">Blitz (3m)</option>
+        <option value="bullet">Bullet (1m)</option>
+        <option value="ultra">UltraBullet (15s)</option>
+      </select>
       <div id="choices"></div>
       <button id="undo">Undo</button>
       <button id="restart">New game</button>
@@ -162,7 +187,11 @@ dialog form button { width: 100%; }
 
 <dialog id="rules">
   <h2>Rules</h2>
-  <p><strong>Classic Chess</strong> follows standard chess: castling, en passant, and promotion work normally (promotion always makes a queen here). Checkmate wins, stalemate and the usual draws apply.</p>
+  <p><strong>Classic Chess</strong> follows standard chess: castling, en passant, and promotion work normally, and you pick the piece a pawn promotes to. Checkmate wins; stalemate, repetition, and insufficient mating material all draw.</p>
+  <p><strong>Chess960</strong> is Fischer random chess: the back rank is shuffled fresh every game, with the bishops on opposite colors and the king between the rooks; pawns stay on the second rank. All rules match classic chess, and castling still finishes with the king on g1 or c1 and the rook on f1 or d1, wherever they started. Online games deal the same shuffle to both players.</p>
+  <p><strong>Antichess</strong> flips the goal: capturing is compulsory whenever any capture exists, the king is an ordinary piece that can be captured freely, there is no check, and castling is out. You win by losing every one of your pieces — and having no legal move also counts as a win. You pick the promotion piece, and en passant works as usual.</p>
+  <p><strong>Fog of War</strong> hides everything you could not reach: you see your own pieces, the squares they can move to, and any enemy standing there. There is no check and no checkmate — a king may walk into danger, and capturing the enemy king wins the game. Castling is allowed even out of, through, or into attack. Online, each player only ever sees their own view.</p>
+  <p><strong>Horde</strong> gives one side thirty-six pawns with no king, lined up in five ranks against a full classic army. The army wins by capturing every pawn (promoted pieces included); the horde wins by checkmating the king. Pawns on the horde’s back rank may step two squares once their path clears, and that move grants no en passant.</p>
   <p><strong>ChessZ</strong></p>
   <ul>
     <li>Each piece moves like any piece type still alive on its side.</li>
@@ -182,6 +211,10 @@ dialog form button { width: 100%; }
   <div class="pair">
     <button id="queueClassic">Queue Classic</button>
     <button id="queueChessz">Queue ChessZ</button>
+    <button id="queueChess960">Queue Chess960</button>
+    <button id="queueAntichess">Queue Antichess</button>
+    <button id="queueFog">Queue Fog of War</button>
+    <button id="queueHorde">Queue Horde</button>
   </div>
   <button id="host" style="width:100%">Create private game</button>
   <input id="invite" readonly placeholder="Invite link appears here" aria-label="Invite link">
@@ -219,14 +252,14 @@ function createEngine() {
     };
   }
 
-  function createPosition(board, turn, classic = false) {
+  function createPosition(board, turn, mode = "chessz") {
     const counts = [new Array(7).fill(0), new Array(7).fill(0)];
     for (const piece of board) {
       if (!piece) continue;
       counts[sideOf(piece)][0]++;
       counts[sideOf(piece)][Math.abs(piece)]++;
     }
-    return { board: [...board], turn, counts, classic, moved: new Array(64).fill(0), ep: -1 };
+    return { board: [...board], turn, counts, classic: mode !== "chessz", mode, moved: new Array(64).fill(0), ep: -1 };
   }
 
   function reach(board, from) {
@@ -269,16 +302,29 @@ function createEngine() {
 
   function classicCastles(position) {
     const { board, turn, moved } = position;
-    const home = turn ? 7 : 0, king = home * 8 + 4, moves = [];
-    if (board[king] !== (turn ? -KING : KING) || moved[king] || attacked(board, king, 1 - turn)) return moves;
-    for (const dir of [1, -1]) {
-      const rook = home * 8 + (dir > 0 ? 7 : 0);
-      const gap = dir > 0 ? [5, 6] : [1, 2, 3];
-      const path = dir > 0 ? [5, 6] : [3, 2];
-      if (board[rook] !== (turn ? -ROOK : ROOK) || moved[rook]) continue;
-      if (gap.some(col => board[home * 8 + col])) continue;
-      if (path.some(col => attacked(board, home * 8 + col, 1 - turn))) continue;
-      moves.push(encode(king, home * 8 + 4 + 2 * dir, 2, rook));
+    if (position.mode === "anti") return [];
+    const fog = position.mode === "fog";
+    const home = turn ? 0 : 7, moves = [];
+    const king = board.findIndex((piece, square) => (square >> 3) === home && piece === (turn ? -KING : KING));
+    if (king < 0 || moved[king] || (!fog && attacked(board, king, 1 - turn))) return moves;
+    for (let col = 0; col < 8; col++) {
+      const rook = home * 8 + col;
+      if (rook === king || board[rook] !== (turn ? -ROOK : ROOK) || moved[rook]) continue;
+      const kingSide = col > (king & 7);
+      const kingTo = home * 8 + (kingSide ? 6 : 2);
+      const riderTo = home * 8 + (kingSide ? 5 : 3);
+      const lo = Math.min(col, king & 7, riderTo & 7), hi = Math.max(col, king & 7, riderTo & 7);
+      let clear = true;
+      for (let c = lo; clear && c <= hi; c++) {
+        const square = home * 8 + c;
+        clear = square === king || square === rook || !board[square];
+      }
+      const step = kingSide ? 1 : -1;
+      let open = clear;
+      if (!fog) for (let c = (king & 7); open && c !== (kingTo & 7) + step; c += step) {
+        open = !attacked(board, home * 8 + c, 1 - turn);
+      }
+      if (open) moves.push(encode(king, kingTo, 2, rook));
     }
     return moves;
   }
@@ -298,16 +344,20 @@ function createEngine() {
       }
       const row = from >> 3, col = from & 7, forward = turn ? 1 : -1, next = row + forward;
       if (!inside(next, col)) return;
+      const push = (to, kind = 0) => {
+        if (next === (turn ? 7 : 0)) for (const type of [KNIGHT, BISHOP, ROOK, QUEEN]) moves.push(encode(from, to, 3, type));
+        else moves.push(encode(from, to, kind));
+      };
       for (const c of [col - 1, col + 1]) {
         if (!inside(next, c)) continue;
         const to = next * 8 + c, target = board[to];
-        if (target && !mine(target, turn)) moves.push(encode(from, to));
+        if (target && !mine(target, turn)) push(to);
         else if (!target && to === ep) moves.push(encode(from, to, 1));
       }
       if (capturesOnly || board[next * 8 + col]) return;
-      moves.push(encode(from, next * 8 + col));
+      push(next * 8 + col);
       const jump = next + forward;
-      if (row === (turn ? 1 : 6) && !board[jump * 8 + col]) moves.push(encode(from, jump * 8 + col));
+      if ((row === (turn ? 1 : 6) || (position.mode === "horde" && !turn && row === 7)) && !board[jump * 8 + col]) moves.push(encode(from, jump * 8 + col));
     });
     if (!capturesOnly) moves.push(...classicCastles(position));
     return moves;
@@ -410,9 +460,10 @@ function createEngine() {
     const { board, counts, turn } = position;
     const { from, to, kind, partner } = decode(move);
     const mid = (from + to) >> 1;
+    const riderTo = kind === 2 && position.classic ? to + ((to & 7) === 6 ? -1 : 1) : mid;
     const taken = victims(position, move);
     const priorCounts = counts.map(side => [...side]);
-    const priorMoved = [from, to, partner, mid].map(square => [square, position.moved[square]]);
+    const priorMoved = [from, to, partner, riderTo].map(square => [square, position.moved[square]]);
     const priorEp = position.ep;
     const cells = [];
     const put = (square, piece) => {
@@ -429,16 +480,17 @@ function createEngine() {
       put(square, 0);
     }
     if (Math.abs(placed) === PAWN && (to >> 3) === (turn ? 7 : 0)) {
-      placed = turn ? -QUEEN : QUEEN;
+      const type = kind === 3 ? partner : QUEEN;
+      placed = turn ? -type : type;
       counts[turn][PAWN]--;
-      counts[turn][QUEEN]++;
+      counts[turn][type]++;
     }
     put(from, 0);
     if (kind === 2) put(partner, 0);
     put(to, placed);
-    if (kind === 2) put(mid, rider);
-    for (const square of kind === 2 ? [from, to, partner, mid] : [from, to]) position.moved[square] = 1;
-    position.ep = pawnDouble ? mid : -1;
+    if (kind === 2) put(riderTo, rider);
+    for (const square of kind === 2 ? [from, to, partner, riderTo] : [from, to]) position.moved[square] = 1;
+    position.ep = pawnDouble && (position.mode !== "horde" || (from >> 3) === (turn ? 1 : 6)) ? mid : -1;
     position.turn = 1 - turn;
 
     return () => {
@@ -482,8 +534,22 @@ function createEngine() {
   }
 
   function legalMoves(position, full) {
+    let base = candidates(position, false, full);
+    if (position.mode === "anti") {
+      const caps = base.filter(move => victims(position, move).length > 0);
+      if (caps.length) base = caps;
+      return base;
+    }
+    if (position.mode === "fog") return base;
     const legal = position.classic ? move => classicLegal(position, move) : move => chessZLegal(position, move);
-    return candidates(position, false, full).filter(legal);
+    return base.filter(legal);
+  }
+
+  function searchMoves(position, capturesOnly) {
+    const base = candidates(position, capturesOnly, false);
+    if (position.mode !== "anti" || capturesOnly) return base;
+    const caps = base.filter(move => victims(position, move).length > 0);
+    return caps.length ? caps : base;
   }
 
   function mateReachable(position, replies) {
@@ -516,13 +582,34 @@ function createEngine() {
     return replies.length && mateReachable(position, replies) ? "open" : "win";
   }
 
+  function antiOutcome(position, mover) {
+    if (!position.counts[1 - mover][0]) return "loss";
+    if (!legalMoves(position, true).length) return "loss";
+    return "open";
+  }
+
+  function fogOutcome(position, mover) {
+    if (kingAt(position.board, 1 - mover) < 0) return "win";
+    if (kingAt(position.board, mover) < 0) return "loss";
+    return "open";
+  }
+
+  function hordeOutcome(position, mover) {
+    if (!position.counts[0][0]) return mover ? "win" : "loss";
+    if (mover === 0 && classicInCheck(position, 1) && !legalMoves(position, false).length) return "win";
+    return "open";
+  }
+
   function outcome(position, mover) {
+    if (position.mode === "anti") return antiOutcome(position, mover);
+    if (position.mode === "fog") return fogOutcome(position, mover);
+    if (position.mode === "horde") return hordeOutcome(position, mover);
     return position.classic ? classicOutcome(position, mover) : chessZOutcome(position, mover);
   }
 
   function threatened(position, square) {
     const piece = position.board[square];
-    if (!piece) return false;
+    if (!piece || position.mode === "anti" || position.mode === "fog") return false;
     const side = sideOf(piece);
     if (position.classic) return Math.abs(piece) === KING && classicInCheck(position, side);
     return position.counts[side][0] === 1 && loneInCheck(position, side);
@@ -541,18 +628,50 @@ function createEngine() {
 
   function evaluate(position) {
     let score = 0;
+    const anti = position.mode === "anti";
     position.board.forEach((piece, square) => {
       if (!piece) return;
       const center = 7 - Math.abs(3.5 - (square >> 3)) - Math.abs(3.5 - (square & 7));
-      score += Math.sign(piece) * (position.classic ? VALUE[Math.abs(piece)] + center * 6 : center * 4);
+      score += Math.sign(piece) * (position.classic ? (anti ? -1 : 1) * (VALUE[Math.abs(piece)] + center * 6) : center * 4);
     });
     if (!position.classic) score += strength(position.counts[0]) - strength(position.counts[1]);
     return position.turn ? -score : score;
   }
 
-  function findBest(board, turn, budget, seen, profile = {}, classic = false) {
+  function vision(position, side) {
+    const { board, ep, turn, mode } = position;
+    const seen = new Set();
+    for (let square = 0; square < 64; square++) {
+      const piece = board[square];
+      if (!mine(piece, side)) continue;
+      seen.add(square);
+      if (Math.abs(piece) !== PAWN) {
+        for (const target of reach(board, square)) seen.add(target);
+        continue;
+      }
+      const row = square >> 3, col = square & 7, forward = side ? 1 : -1;
+      const next = row + forward;
+      if (!inside(next, col)) continue;
+      const ahead = next * 8 + col;
+      seen.add(ahead);
+      const home = side ? 1 : 6;
+      if ((row === home || (mode === "horde" && !side && row === 7)) && !board[ahead] && !board[ahead + forward * 8]) seen.add(ahead + forward * 8);
+      for (const c of [col - 1, col + 1]) {
+        if (inside(next, c) && mine(board[next * 8 + c], 1 - side)) seen.add(next * 8 + c);
+      }
+    }
+    if (ep >= 0 && side === turn) {
+      seen.add(ep);
+      const pawn = ep + (side ? -8 : 8);
+      if (pawn >= 0 && pawn < 64 && Math.abs(board[pawn]) === PAWN) seen.add(pawn);
+    }
+    return seen;
+  }
+
+  function findBest(board, turn, budget, seen, profile = {}, mode = "chessz", ep = -1) {
     const settings = { depth: 20, noise: 0, slip: 0, quiescence: true, ...profile };
-    const position = createPosition(board, turn, classic);
+    const position = createPosition(board, turn, mode);
+    position.ep = ep;
     const deadline = Date.now() + budget;
     const history = new Map();
     const timeout = Symbol("timeout");
@@ -581,12 +700,13 @@ function createEngine() {
       }
       const mover = position.turn;
       let played = 0;
-      for (const move of ordered(candidates(position, quiet, false))) {
+      for (const move of ordered(searchMoves(position, quiet))) {
         const undo = apply(position, move);
         let score = null;
         try {
           const result = outcome(position, mover);
           if (result === "win") score = WIN - ply;
+          else if (result === "loss") score = ply - WIN;
           else if (result === "open") score = -search(depth - 1, -beta, -alpha, ply + 1);
         } finally {
           undo();
@@ -616,7 +736,9 @@ function createEngine() {
           const undo = apply(position, move);
           let score;
           try {
-            if (outcome(position, turn) === "win") score = WIN;
+            const state = outcome(position, turn);
+            if (state === "win") score = WIN;
+            else if (state === "loss") score = -WIN;
             else if (seen[position.board.join() + position.turn] >= 2) score = 0;
             else score = -search(depth - 1, -Infinity, settings.noise ? Infinity : -alpha, 1);
           } finally {
@@ -656,6 +778,8 @@ function createEngine() {
     escapes: position => legalMoves(position, false),
     threatened,
     abilities,
+    evaluate,
+    vision,
     findBest,
     isCastle
   };
@@ -666,17 +790,23 @@ const $ = id => document.getElementById(id);
 const GLYPHS = ["", "♟", "♞", "♝", "♜", "♛", "♚"];
 const NAMES = ["White", "Black"];
 const POWERS = [["pawn", 1], ["knight", 2], ["diagonal", 3], ["orthogonal", 4], ["king", 6]];
-const LABELS = { classic: "Classic", chessz: "ChessZ" };
+const LABELS = { classic: "Classic", chess960: "Chess960", chessz: "ChessZ", antichess: "Antichess", fog: "Fog of War", horde: "Horde" };
+const MODES = { classic: "classic", chess960: "classic", chessz: "chessz", antichess: "anti", fog: "fog", horde: "horde" };
 const TITLES = {
-  classic: ["Chess", "Standard chess rules. Checkmate wins, and stalemate is a draw."],
-  chessz: ["ChessZ", "Every piece moves like any piece your side still has. Trap your opponent’s final piece."]
+  classic: ["Chess", "Standard chess rules. Checkmate wins; stalemate and bare material draw."],
+  chess960: ["Chess960", "Fischer random: a freshly shuffled back rank every game, standard rules. Castling still ends king on g1 or c1."],
+  chessz: ["ChessZ", "Every piece moves like any piece your side still has. Trap your opponent’s final piece."],
+  antichess: ["Antichess", "Capture whenever you can, and get rid of every piece you own — king included. No pieces or no moves wins."],
+  fog: ["Fog of War", "You only see your own pieces and where they can go. No check: capture the enemy king to win."],
+  horde: ["Horde", "Thirty-six pawns, no king, against a full army. The pawns must checkmate; the army must wipe them all out."]
 };
 const LEVELS = {
   easy: { budget: 400, profile: { depth: 1, noise: 600, slip: 0.4, quiescence: false } },
   medium: { budget: 1200, profile: { depth: 2, noise: 200, slip: 0.1, quiescence: true } },
   hard: { budget: 4000, profile: {} }
 };
-let game, selected = null, choices = [], castling = false, worker = null, net = null;
+const CONTROLS = { normal: 600000, blitz: 180000, bullet: 60000, ultra: 15000 };
+let game, clocks = null, selected = null, choices = [], castling = false, worker = null, net = null;
 
 function note(message) {
   $("lobbyNote").textContent = message;
@@ -694,18 +824,128 @@ function aiToMove() {
   return vsAI() && !game.result && game.position.turn !== human();
 }
 
+function nine60Back(key) {
+  let state = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    state ^= key.charCodeAt(i);
+    state = Math.imul(state, 16777619);
+  }
+  const random = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 4294967296;
+  };
+  const back = new Array(8).fill(0);
+  const empty = () => {
+    const free = [];
+    for (let col = 0; col < 8; col++) if (!back[col]) free.push(col);
+    return free[Math.floor(random() * free.length)];
+  };
+  back[Math.floor(random() * 4) * 2] = 3;
+  back[Math.floor(random() * 4) * 2 + 1] = 3;
+  back[empty()] = 5;
+  back[empty()] = 2;
+  back[empty()] = 2;
+  let col = 0;
+  for (const type of [4, 6, 4]) {
+    while (back[col]) col++;
+    back[col++] = type;
+  }
+  return back;
+}
+
+function resetClocks() {
+  const total = CONTROLS[$("clock").value];
+  clocks = { white: total, black: total, side: 0, since: null };
+  updateClocks();
+}
+
+function clockActive() {
+  return !game.result && game.past.length >= 2 && (!net || net.started);
+}
+
+function settleClocks() {
+  if (!clocks || clocks.since === null) return;
+  const key = clocks.side ? "black" : "white";
+  clocks[key] = Math.max(0, clocks[key] - (Date.now() - clocks.since));
+  clocks.since = null;
+}
+
+function clockLeft(side) {
+  if (!clocks) return 0;
+  if (clocks.side !== side || clocks.since === null) return clocks[side ? "black" : "white"];
+  return Math.max(0, clocks[side ? "black" : "white"] - (Date.now() - clocks.since));
+}
+
+function canMate(side) {
+  const counts = game.position.counts[side];
+  return counts[1] > 0 || counts[4] > 0 || counts[5] > 0 || counts[2] + counts[3] > 1;
+}
+
+function deadMaterial() {
+  const shape = side => {
+    const counts = game.position.counts[side];
+    if (counts[1] || counts[4] || counts[5] || counts[2] + counts[3] > 1) return null;
+    if (counts[2]) return "N";
+    if (counts[3]) {
+      const square = game.position.board.findIndex(piece => sideOf(piece) === side && Math.abs(piece) === 3);
+      return "B" + (((square >> 3) + square) & 1);
+    }
+    return "";
+  };
+  const white = shape(0), black = shape(1);
+  if (white === null || black === null) return false;
+  const minor = value => value === "N" || value[0] === "B";
+  if (white === "" && black === "") return true;
+  if (white === "" && minor(black)) return true;
+  if (black === "" && minor(white)) return true;
+  return white[0] === "B" && black[0] === "B" && white === black;
+}
+
+function formatClock(ms) {
+  ms = Math.max(0, ms);
+  if (ms < 10000) return (ms / 1000).toFixed(1);
+  const minutes = Math.floor(ms / 60000);
+  const seconds = Math.floor((ms % 60000) / 1000);
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function updateClocks() {
+  if (!clocks) return;
+  if (!clockActive()) settleClocks();
+  else if (clocks.since === null) clocks.since = Date.now();
+  if (clockActive() && clockLeft(clocks.side) <= 0) {
+    clocks[clocks.side ? "black" : "white"] = 0;
+    const winner = 1 - clocks.side;
+    game.result = canMate(winner) ? `${NAMES[winner]} wins on time.` : "Draw. Timeout vs. insufficient material.";
+    render();
+  }
+  const flipped = net ? net.color === 1 : vsAI() && human() === 1;
+  for (const [id, side] of [["clockTop", flipped ? 0 : 1], ["clockBottom", flipped ? 1 : 0]]) {
+    const left = clockLeft(side);
+    $(id).textContent = formatClock(left);
+    $(id).className = "clock" + (clockActive() && clocks.side === side ? " active" : "") + (left < 10000 ? " low" : "");
+  }
+}
+
 function newGame() {
   stopThinking();
-  const back = [4, 2, 3, 5, 6, 3, 2, 4];
-  const board = [...back.map(p => -p), ...Array(8).fill(-1), ...Array(32).fill(0), ...Array(8).fill(1), ...back];
+  const variant = $("variant").value;
+  const back = variant === "chess960" ? nine60Back(net?.gid ?? randomCode(32)) : [4, 2, 3, 5, 6, 3, 2, 4];
+  const board = variant === "horde"
+    ? [-4, -2, -3, -5, -6, -3, -2, -4, ...Array(8).fill(-1), ...Array(8).fill(0), 0, 1, 1, 0, 0, 1, 1, 0, ...Array(32).fill(1)]
+    : [...back.map(p => -p), ...Array(8).fill(-1), ...Array(32).fill(0), ...Array(8).fill(1), ...back];
   game = {
-    position: engine.createPosition(board, 0, $("variant").value === "classic"),
+    position: engine.createPosition(board, 0, MODES[variant]),
+    variant,
     past: [], seen: {}, quiet: 0, last: null, result: ""
   };
   game.seen[board.join() + 0] = 1;
   selected = null;
   choices = [];
   castling = false;
+  resetClocks();
   render();
   think();
 }
@@ -713,6 +953,7 @@ function newGame() {
 function play(move, remote = false) {
   const { position } = game;
   const mover = position.turn;
+  settleClocks();
   const { past, ...state } = game;
   past.push(JSON.stringify(state));
   const resets = engine.victims(position, move).length > 0 || Math.abs(position.board[(move >> 6) & 63]) === 1;
@@ -725,16 +966,27 @@ function play(move, remote = false) {
 
   const result = engine.outcome(position, mover);
   if (result === "win") {
-    const check = !position.classic && engine.escapes(position).length > 0;
-    game.result = `${NAMES[mover]} wins. ${check ? "Check, with no checkmate possible." : "Checkmate."}`;
+    const why = position.mode === "fog" ? "King captured."
+      : position.mode === "anti" ? "Every piece is gone."
+      : position.mode === "horde" && mover === 1 ? "The horde is wiped out."
+      : !position.classic && engine.escapes(position).length > 0 ? "Check, with no checkmate possible." : "Checkmate.";
+    game.result = `${NAMES[mover]} wins. ${why}`;
+  } else if (result === "loss") {
+    const why = position.mode === "anti" ? "No pieces left, or no move left, wins." : "King captured.";
+    game.result = `${NAMES[1 - mover]} wins. ${why}`;
   } else if (!engine.legalMoves(position, true).length) game.result = "Draw. No legal moves.";
+  else if (position.mode === "classic" && deadMaterial()) game.result = "Draw. Insufficient material.";
   else if (game.seen[key] >= 3) game.result = "Draw by repetition.";
   else if (game.quiet >= 100) game.result = "Draw. 50 moves each without progress.";
 
   selected = null;
   choices = [];
   castling = false;
-  if (net?.started && !remote) sendGame(net, { t: "move", n: game.past.length, move });
+  if (clocks) {
+    clocks.side = 1 - mover;
+    clocks.since = clockActive() ? Date.now() : null;
+  }
+  if (net?.started && !remote) sendGame(net, { t: "move", n: game.past.length, move, time: clocks ? clocks[mover ? "black" : "white"] : null });
   render();
   think();
 }
@@ -752,6 +1004,14 @@ function stopThinking() {
   worker = null;
 }
 
+function aiBudget(level) {
+  if (!clocks) return level.budget;
+  const total = CONTROLS[$("clock").value];
+  const base = Math.min(level.budget, Math.max(300, Math.round(total / 250)));
+  if (!clockActive()) return base;
+  return Math.max(180, Math.min(base, clockLeft(game.position.turn) / 25));
+}
+
 function think() {
   stopThinking();
   if (game.result) {
@@ -763,12 +1023,12 @@ function think() {
   const level = LEVELS[$("level").value];
   const args = [
     game.position.board, game.position.turn,
-    moving ? level.budget : 700, game.seen,
-    moving ? level.profile : {}, game.position.classic
+    moving ? aiBudget(level) : 700, game.seen,
+    moving ? level.profile : {}, MODES[game.variant], game.position.ep
   ];
   const finish = ({ move, score }) => {
     stopThinking();
-    showScore(score);
+    if (game.position.mode !== "fog") showScore(score);
     if (moving) play(move);
   };
   const local = () => {
@@ -800,26 +1060,29 @@ function statusText() {
 }
 
 function render() {
-  const { position, last } = game;
+  const { position, last, variant } = game;
   const classic = position.classic;
   const flipped = net ? net.color === 1 : vsAI() && human() === 1;
+  const viewer = net ? net.color : vsAI() ? human() : position.turn;
+  const hidden = position.mode === "fog" ? engine.vision(position, viewer) : null;
   const moves = selected === null ? [] : engine.legalMoves(position, true)
     .filter(m => ((m >> 6) & 63) === selected && (classic || engine.isCastle(m) === castling));
   const squares = [];
 
   for (let i = 0; i < 64; i++) {
     const index = flipped ? 63 - i : i;
-    const piece = position.board[index];
+    const piece = hidden && !hidden.has(index) ? 0 : position.board[index];
     const side = sideOf(piece);
     const button = document.createElement("button");
     const flags = {
       shaded: (((index >> 3) + index) & 1) === 1,
-      last: last !== null && (index === ((last >> 6) & 63) || index === (last & 63)),
+      last: last !== null && (index === ((last >> 6) & 63) || index === (last & 63)) && (!hidden || hidden.has(index)),
       selected: index === selected,
       target: moves.some(m => (m & 63) === index),
       special: moves.some(m => (m & 63) === index && ((m >> 12) & 3)),
       occupied: piece !== 0,
-      danger: engine.threatened(position, index)
+      danger: engine.threatened(position, index),
+      foggy: Boolean(hidden) && !hidden.has(index)
     };
     button.className = "square " + Object.keys(flags).filter(name => flags[name]).join(" ");
     if (piece) {
@@ -834,6 +1097,11 @@ function render() {
   }
   $("board").replaceChildren(...squares);
 
+  if (hidden) {
+    const masked = engine.createPosition(position.board.map((piece, square) => hidden.has(square) ? piece : 0), 0, position.mode);
+    showScore(engine.evaluate(masked));
+  }
+
   $("panel0").hidden = $("panel1").hidden = classic;
   for (const side of [0, 1]) {
     const power = engine.abilities(position.counts[side]);
@@ -842,22 +1110,46 @@ function render() {
       .join("");
   }
 
-  const [title, blurb] = TITLES[classic ? "classic" : "chessz"];
+  const [title, blurb] = TITLES[variant];
   $("title").textContent = title;
   $("blurb").textContent = blurb;
   document.title = title;
 
+  const promos = choices.length > 1 && choices.every(move => ((move >> 12) & 3) === 3);
   $("choices").replaceChildren(...choices.map(move => {
     const button = document.createElement("button");
     const taken = engine.victims(position, move).length;
     const partner = move >> 14;
     const piece = ["", "pawn", "knight", "bishop", "rook", "queen", "king"][Math.abs(position.board[partner])];
-    const names = ["Move", "En passant", `Castle with ${piece} on ${"abcdefgh"[partner & 7]}${8 - (partner >> 3)}`];
+    const names = ["Move", "En passant", `Castle with ${piece} on ${"abcdefgh"[partner & 7]}${8 - (partner >> 3)}`, `Promote to ${["", "", "knight", "bishop", "rook", "queen"][partner]}`];
     button.textContent = names[(move >> 12) & 3] + (taken ? `, takes ${taken}` : "");
     button.onclick = () => play(move);
     return button;
   }));
-  if (selected !== null && !classic && !net) {
+  if (promos) {
+    $("choices").replaceChildren();
+    const to = choices[0] & 63;
+    const visual = flipped ? 63 - to : to;
+    const row = visual >> 3, col = visual & 7;
+    const panel = document.createElement("div");
+    panel.className = "promo";
+    panel.style.left = col * 12.5 + "%";
+    panel.style.top = (row <= 3 ? row : row - 3) * 12.5 + "%";
+    for (const type of row <= 3 ? [5, 2, 4, 3] : [3, 4, 2, 5]) {
+      const move = choices.find(m => (m >> 14) === type);
+      const button = document.createElement("button");
+      button.className = "promoPiece";
+      button.setAttribute("aria-label", `Promote to ${["", "", "knight", "bishop", "rook", "queen"][type]}`);
+      const glyph = document.createElement("span");
+      glyph.className = position.turn ? "black" : "white";
+      glyph.textContent = GLYPHS[type] + "\uFE0E";
+      button.append(glyph);
+      button.onclick = () => play(move);
+      panel.append(button);
+    }
+    $("board").append(panel);
+  }
+  if (selected !== null && !classic) {
     const toggle = document.createElement("button");
     toggle.textContent = castling ? "Cancel castling" : "Castle with this piece";
     toggle.onclick = () => {
@@ -869,9 +1161,14 @@ function render() {
   }
 
   $("status").textContent = statusText();
+  const legal = engine.legalMoves(position, true);
+  if (position.mode === "anti" && !game.result && legal.length && legal.every(move => engine.victims(position, move).length > 0)
+    && !aiToMove() && (!net || (net.started && position.turn === net.color))) {
+    $("status").textContent += " — capture is compulsory";
+  }
   $("color").disabled = !vsAI();
   $("level").disabled = !vsAI();
-  for (const id of ["mode", "variant", "undo", "restart"]) $(id).disabled = Boolean(net);
+  for (const id of ["mode", "variant", "clock", "undo", "restart"]) $(id).disabled = Boolean(net);
   $("leave").hidden = !net;
 }
 
@@ -904,6 +1201,10 @@ function undo() {
     previous = JSON.parse(past.pop());
   } while (vsAI() && previous.position.turn !== human() && past.length);
   game = { ...previous, past };
+  if (clocks) {
+    clocks.side = game.position.turn;
+    clocks.since = null;
+  }
   selected = null;
   choices = [];
   castling = false;
@@ -918,6 +1219,7 @@ function sideOf(piece) {
 $("variant").onchange = newGame;
 $("mode").onchange = newGame;
 $("color").onchange = newGame;
+$("clock").onchange = resetClocks;
 $("restart").onclick = newGame;
 $("undo").onclick = undo;
 $("manual").onclick = () => $("rules").showModal();
@@ -927,7 +1229,6 @@ $("online").onclick = () => {
 };
 $("leave").onclick = leaveOnline;
 
-/* NET-BEGIN */
 const RELAYS = [
   "wss://5txteodev.hfhdgsvdhsbsfjbfbfhdvd.links.gointospace.app/wisp/",
   "wss://5update.9update.update.eeeehgvjf.links.gointospace.app/wisp/",
@@ -1081,8 +1382,6 @@ class Link {
         new DataView(connect.buffer).setUint16(1, BROKER.port, true);
         connect.set(host, 3);
         socket.send(wispFrame(1, connect));
-        // The MQTT CONNECT packet must ride a raw wisp DATA frame right away;
-        // this.send() would drop it while live is still false and the relay would time out.
         if (mode === "A") this.greet();
       };
       socket.onerror = () => this.fail("Unreachable");
@@ -1188,9 +1487,6 @@ class Link {
 let lastSweep = 0;
 let sweepId = 0;
 
-// Open one relay and measure its real round trip (MQTT PINGREQ -> PINGRESP
-// through the tunnel). Some relays only accept data once they have answered
-// the wisp CONTINUE, so mode B is the fallback for those.
 async function testRelay(url) {
   const link = new Link(url);
   const started = performance.now();
@@ -1204,8 +1500,6 @@ async function testRelay(url) {
   return { url, id: toHex(await digest(url)).slice(0, 8), link, ping };
 }
 
-// Every relay is tested at the same time, then all working ones are kept,
-// sorted fastest first. No batches, no order, no fixed target.
 function connectRelays() {
   if (connecting) return connecting;
   if (relays.length) return Promise.resolve();
@@ -1317,13 +1611,14 @@ function updateCensus() {
   }
   const peers = [...lobby.peers.values()];
   const queued = variant => peers.filter(peer => peer.queued === variant).length + (lobby.queued === variant ? 1 : 0);
-  $("census").textContent = `${peers.length + 1} online · ${queued("classic")} in Classic queue · ${queued("chessz")} in ChessZ queue`;
+  $("census").textContent = `${peers.length + 1} online · ${queued("classic")} in Classic queue · ${queued("chessz")} in ChessZ queue · ${queued("chess960")} in Chess960 queue · ${queued("antichess")} in Antichess queue · ${queued("fog")} in Fog of War queue · ${queued("horde")} in Horde queue`;
   updateQueueButtons();
 }
 
 function updateQueueButtons() {
-  for (const variant of ["classic", "chessz"]) {
-    const button = $(variant === "classic" ? "queueClassic" : "queueChessz");
+  const ids = { classic: "queueClassic", chessz: "queueChessz", chess960: "queueChess960", antichess: "queueAntichess", fog: "queueFog", horde: "queueHorde" };
+  for (const variant of ["classic", "chessz", "chess960", "antichess", "fog", "horde"]) {
+    const button = $(ids[variant]);
     button.textContent = lobby?.queued === variant ? `Leave ${LABELS[variant]} queue` : `Queue ${LABELS[variant]}`;
     button.disabled = !lobby || Boolean(net);
   }
@@ -1375,8 +1670,6 @@ async function sharedKey(session, publicKey) {
   );
 }
 
-// The relay both players can reach with the lowest combined ping — this is
-// the relay the person you queued with is on, so the game rides it too.
 function bestCommonRelay(peer) {
   if (!peer?.rs?.length) return null;
   const own = new Map(relays.map(relay => [relay.id, relay]));
@@ -1412,7 +1705,7 @@ async function invite(partnerId) {
     const color = Math.random() < 0.5 ? 0 : 1;
     const primary = bestCommonRelay(session.peers.get(partnerId));
     const shared = await sharedKey(session, session.peers.get(partnerId).pk);
-    const box = await seal(shared, { gid, color, variant });
+    const box = await seal(shared, { gid, color, variant, control: $("clock").value });
     if (lobby !== session || session.queued !== variant) return;
     const offer = { t: "offer", to: partnerId, from: session.id, pk: session.publicKey, box, variant };
     publish(session.topic, await seal(session.key, offer));
@@ -1427,14 +1720,15 @@ async function accept(message, session) {
     const data = await unseal(await sharedKey(session, message.pk), message.box);
     if (!data || lobby !== session || session.queued !== data.variant) return;
     if (!/^[A-Za-z0-9]{32}$/.test(data.gid)) return;
-    startGame({ gid: data.gid, color: data.color, variant: data.variant, primary: bestCommonRelay(session.peers.get(message.from)) });
+    startGame({ gid: data.gid, color: data.color, variant: data.variant, control: data.control, primary: bestCommonRelay(session.peers.get(message.from)) });
   } catch {
     return;
   }
 }
 
-async function startGame({ gid, color, variant, hosting = false, primary = null }) {
+async function startGame({ gid, color, variant, hosting = false, primary = null, control = null }) {
   if (net) return;
+  if (control && CONTROLS[control]) $("clock").value = control;
   await connectRelays();
   if (net) return;
   if (!relays.length) return note("No relays reachable");
@@ -1467,7 +1761,7 @@ async function startGame({ gid, color, variant, hosting = false, primary = null 
   session.timer = setInterval(() => heartbeat(session), 2000);
   heartbeat(session);
   if (hosting) {
-    $("invite").value = `${location.href.split(/[?#]/)[0]}?chessz/gameid=${gid}&variant=${variant}`;
+    $("invite").value = `${location.href.split(/[?#]/)[0]}?chessz/gameid=${gid}&variant=${variant}&clock=${$("clock").value}`;
     note("Share the link. The game starts when they join.");
   } else {
     $("lobby").close();
@@ -1478,8 +1772,6 @@ async function startGame({ gid, color, variant, hosting = false, primary = null 
 async function sendGame(session, body) {
   if (!relays.includes(session.relay)) session.relay = pickRelay();
   const sealed = await seal(session.key, { ...body, from: session.id });
-  // The agreed relay (the opponent's) gets it first, every other relay is
-  // redundancy; duplicate copies are dropped by the seen-key check.
   if (session.relay) session.relay.link.publish(session.topic, sealed);
   for (const relay of relays) if (relay !== session.relay) relay.link.publish(session.topic, sealed);
 }
@@ -1489,7 +1781,7 @@ function heartbeat(session) {
     clearInterval(session.timer);
     return;
   }
-  sendGame(session, { t: "beat", variant: session.variant });
+  sendGame(session, { t: "beat", variant: session.variant, control: $("clock").value });
   const away = session.started && Date.now() - session.lastSeen > 15000;
   if (away !== session.away) {
     session.away = away;
@@ -1512,6 +1804,10 @@ async function receiveGame(session, payload) {
       $("variant").value = message.variant;
       newGame();
     }
+    if (session.color === 1 && message.control && CONTROLS[message.control] && message.control !== $("clock").value) {
+      $("clock").value = message.control;
+      resetClocks();
+    }
     sendGame(session, { t: "beat", variant: session.variant });
   }
   if (message.t === "move") applyRemote(session, message);
@@ -1521,7 +1817,13 @@ async function receiveGame(session, payload) {
 function applyRemote(session, message) {
   const { position } = game;
   if (message.n !== game.past.length + 1 || position.turn === session.color || game.result) return;
-  if (engine.legalMoves(position, true).includes(message.move)) play(message.move, true);
+  if (!engine.legalMoves(position, true).includes(message.move)) return;
+  if (clocks && Number.isFinite(message.time)) {
+    const mover = 1 - session.color;
+    clocks[mover ? "black" : "white"] = Math.max(0, message.time);
+    clocks.since = null;
+  }
+  play(message.move, true);
 }
 
 function leaveOnline() {
@@ -1537,13 +1839,18 @@ function leaveOnline() {
 }
 
 function joinFromInput() {
-  const gid = $("code").value.trim().replace(/^.*gameid=/, "").replace(/&.*$/, "");
+  const code = $("code").value.trim();
+  const gid = code.replace(/^.*gameid=/, "").replace(/&.*$/, "");
   if (!/^[A-Za-z0-9]{32}$/.test(gid)) return note("Enter a valid 32-character game code or invite link");
-  startGame({ gid, color: 1, variant: $("variant").value });
+  startGame({ gid, color: 1, variant: /variant=(classic|chess960|chessz|antichess|fog|horde)/.exec(code)?.[1] ?? $("variant").value, control: /clock=(normal|blitz|bullet|ultra)/.exec(code)?.[1] });
 }
 
 $("queueClassic").onclick = () => queue("classic");
 $("queueChessz").onclick = () => queue("chessz");
+$("queueChess960").onclick = () => queue("chess960");
+$("queueAntichess").onclick = () => queue("antichess");
+$("queueFog").onclick = () => queue("fog");
+$("queueHorde").onclick = () => queue("horde");
 $("host").onclick = () => startGame({ gid: randomCode(32), color: 0, variant: $("variant").value, hosting: true });
 $("join").onclick = joinFromInput;
 $("lobby").onclose = () => {
@@ -1551,12 +1858,13 @@ $("lobby").onclose = () => {
 };
 
 newGame();
+setInterval(updateClocks, 100);
 const joinLink = /gameid=([A-Za-z0-9]{32})/.exec(location.search);
 if (joinLink) {
-  const variant = /variant=(classic|chessz)/.exec(location.search)?.[1] ?? $("variant").value;
-  startGame({ gid: joinLink[1], color: 1, variant });
+  const variant = /variant=(classic|chess960|chessz|antichess|fog|horde)/.exec(location.search)?.[1] ?? $("variant").value;
+  const control = /clock=(normal|blitz|bullet|ultra)/.exec(location.search)?.[1];
+  startGame({ gid: joinLink[1], color: 1, variant, control });
 }
-/* NET-END */
 
 </script>
 </body>
