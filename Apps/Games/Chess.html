@@ -85,6 +85,7 @@ main { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
 .clock { padding: 6px 2px; border: 2px solid var(--ink); border-radius: 6px; background: var(--panel); font: 700 .78rem/1 ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; text-align: center; }
 .clock.active { background: var(--accent); color: #1f1a33; }
 .clock.low { background: var(--danger); border-color: var(--danger); color: #fff; }
+.square.pre { box-shadow: inset 0 0 0 4px rgba(37, 99, 235, 0.8); }
 .promo { position: absolute; z-index: 2; display: flex; flex-direction: column; width: 12.5%; height: 50%; }
 .promoPiece { flex: 1; display: grid; place-items: center; border: 0; padding: 0; background: var(--panel); font: 9cqw/1 "Segoe UI Symbol", "Noto Sans Symbols 2", serif; cursor: pointer; }
 .promoPiece:nth-child(even) { background: var(--light); }
@@ -806,7 +807,7 @@ const LEVELS = {
   hard: { budget: 4000, profile: {} }
 };
 const CONTROLS = { normal: 600000, blitz: 180000, bullet: 60000, ultra: 15000 };
-let game, clocks = null, selected = null, choices = [], castling = false, worker = null, net = null;
+let game, clocks = null, selected = null, choices = [], castling = false, premove = null, premoveSel = null, worker = null, net = null;
 
 function note(message) {
   $("lobbyNote").textContent = message;
@@ -939,12 +940,14 @@ function newGame() {
   game = {
     position: engine.createPosition(board, 0, MODES[variant]),
     variant,
-    past: [], seen: {}, quiet: 0, last: null, result: ""
+    past: [], moves: [], seen: {}, quiet: 0, last: null, result: ""
   };
   game.seen[board.join() + 0] = 1;
   selected = null;
   choices = [];
   castling = false;
+  premove = null;
+  premoveSel = null;
   resetClocks();
   render();
   think();
@@ -956,6 +959,7 @@ function play(move, remote = false) {
   settleClocks();
   const { past, ...state } = game;
   past.push(JSON.stringify(state));
+  game.moves.push(move);
   const resets = engine.victims(position, move).length > 0 || Math.abs(position.board[(move >> 6) & 63]) === 1;
   engine.apply(position, move);
   game.quiet = resets ? 0 : game.quiet + 1;
@@ -988,7 +992,26 @@ function play(move, remote = false) {
   }
   if (net?.started && !remote) sendGame(net, { t: "move", n: game.past.length, move, time: clocks ? clocks[mover ? "black" : "white"] : null });
   render();
-  think();
+  if (!runPremove()) think();
+}
+
+function runPremove() {
+  if (!premove || game.result || game.position.turn !== premove.side) {
+    if (premove && (game.result || game.position.turn !== premove.side)) premove = null;
+    return false;
+  }
+  const legal = engine.legalMoves(game.position, true).filter(m => ((m >> 6) & 63) === premove.from && (m & 63) === premove.to);
+  let move = null;
+  if (legal.length === 1) move = legal[0];
+  else if (legal.length > 1 && legal.every(m => ((m >> 12) & 3) === 3)) move = legal.find(m => ((m >> 14) & 63) === 5) ?? legal[0];
+  premove = null;
+  premoveSel = null;
+  if (!move) {
+    render();
+    return false;
+  }
+  play(move);
+  return true;
 }
 
 function showScore(score) {
@@ -1077,12 +1100,13 @@ function render() {
     const flags = {
       shaded: (((index >> 3) + index) & 1) === 1,
       last: last !== null && (index === ((last >> 6) & 63) || index === (last & 63)) && (!hidden || hidden.has(index)),
-      selected: index === selected,
+      selected: index === selected || index === premoveSel,
       target: moves.some(m => (m & 63) === index),
       special: moves.some(m => (m & 63) === index && ((m >> 12) & 3)),
       occupied: piece !== 0,
       danger: engine.threatened(position, index),
-      foggy: Boolean(hidden) && !hidden.has(index)
+      foggy: Boolean(hidden) && !hidden.has(index),
+      pre: Boolean(premove && (index === premove.from || index === premove.to))
     };
     button.className = "square " + Object.keys(flags).filter(name => flags[name]).join(" ");
     if (piece) {
@@ -1172,23 +1196,80 @@ function render() {
   $("leave").hidden = !net;
 }
 
+function castlePair(position, a, b) {
+  const first = position.board[a], second = position.board[b];
+  if (!first || !second || sideOf(first) !== position.turn || sideOf(second) !== position.turn) return null;
+  if (Math.abs(first) === 6 && Math.abs(second) === 4) return [a, b];
+  if (Math.abs(first) === 4 && Math.abs(second) === 6) return [b, a];
+  return null;
+}
+
 function select(index) {
-  if (game.result || aiToMove() || (net && (!net.started || game.position.turn !== net.color))) return;
+  if (game.result || (net && !net.started)) return;
   const { position } = game;
-  if (selected !== null) {
-    const matches = engine.legalMoves(position, true).filter(m => ((m >> 6) & 63) === selected
-      && (m & 63) === index
-      && (position.classic || engine.isCastle(m) === castling));
-    if (matches.length === 1) return play(matches[0]);
-    if (matches.length) {
-      choices = matches;
+  const mySide = net ? net.color : vsAI() ? human() : null;
+  const canMove = !aiToMove() && (mySide === null || position.turn === mySide);
+  if (canMove) {
+    if (selected !== null) {
+      const matches = engine.legalMoves(position, true).filter(m => ((m >> 6) & 63) === selected
+        && (m & 63) === index
+        && (position.classic || engine.isCastle(m) === castling));
+      if (matches.length === 1) return play(matches[0]);
+      if (matches.length) {
+        choices = matches;
+        return render();
+      }
+      if (position.classic) {
+        const pair = castlePair(position, selected, index);
+        if (pair) {
+          const castles = engine.legalMoves(position, true).filter(m => engine.isCastle(m)
+            && ((m >> 6) & 63) === pair[0] && ((m >> 14) & 63) === pair[1]);
+          if (castles.length === 1) return play(castles[0]);
+        }
+      }
+    }
+    choices = [];
+    castling = false;
+    if (mySide === null && premoveSel !== null) {
+      const target = position.board[index];
+      if (index !== premoveSel && !(target && sideOf(target) === sideOf(position.board[premoveSel]))) {
+        premove = { from: premoveSel, to: index, side: sideOf(position.board[premoveSel]) };
+        premoveSel = null;
+        selected = null;
+        return render();
+      }
+      if (!(target && sideOf(target) === position.turn)) {
+        premoveSel = index;
+        selected = null;
+        return render();
+      }
+      premoveSel = null;
+    }
+    const piece = position.board[index];
+    if (piece && mySide === null && sideOf(piece) !== position.turn) {
+      premoveSel = index;
+      selected = null;
+      choices = [];
       return render();
     }
+    selected = piece && sideOf(piece) === position.turn ? index : null;
+    return render();
   }
-  choices = [];
-  castling = false;
   const piece = position.board[index];
-  selected = piece && sideOf(piece) === position.turn ? index : null;
+  if (premoveSel !== null && index !== premoveSel) {
+    if (!(piece && sideOf(piece) === mySide)) {
+      premove = { from: premoveSel, to: index, side: mySide };
+      premoveSel = null;
+    } else {
+      premoveSel = index;
+    }
+    selected = null;
+    choices = [];
+    return render();
+  }
+  premoveSel = piece && sideOf(piece) === mySide ? index : null;
+  selected = null;
+  choices = [];
   render();
 }
 
@@ -1208,6 +1289,8 @@ function undo() {
   selected = null;
   choices = [];
   castling = false;
+  premove = null;
+  premoveSel = null;
   render();
   think();
 }
@@ -1222,6 +1305,14 @@ $("color").onchange = newGame;
 $("clock").onchange = resetClocks;
 $("restart").onclick = newGame;
 $("undo").onclick = undo;
+$("board").oncontextmenu = event => {
+  event.preventDefault();
+  if (premove || premoveSel !== null) {
+    premove = null;
+    premoveSel = null;
+    render();
+  }
+};
 $("manual").onclick = () => $("rules").showModal();
 $("online").onclick = () => {
   $("lobby").showModal();
@@ -1781,7 +1872,7 @@ function heartbeat(session) {
     clearInterval(session.timer);
     return;
   }
-  sendGame(session, { t: "beat", variant: session.variant, control: $("clock").value });
+  sendGame(session, { t: "beat", variant: session.variant, control: $("clock").value, n: game.past.length });
   const away = session.started && Date.now() - session.lastSeen > 15000;
   if (away !== session.away) {
     session.away = away;
@@ -1810,13 +1901,29 @@ async function receiveGame(session, payload) {
     }
     sendGame(session, { t: "beat", variant: session.variant });
   }
+  if (message.t === "need") resendMoves(session, message.n);
+  else if (message.t === "beat" && Number.isFinite(message.n)) {
+    if (message.n > game.past.length) sendGame(session, { t: "need", n: game.past.length });
+    else if (message.n < game.past.length) resendMoves(session, message.n);
+  }
   if (message.t === "move") applyRemote(session, message);
   render();
 }
 
+function resendMoves(session, from) {
+  if (!Number.isFinite(from)) return;
+  for (let n = Math.max(0, Math.floor(from)) + 1; n <= game.past.length; n++) {
+    if (game.moves[n - 1] === undefined) return;
+    sendGame(session, { t: "move", n, move: game.moves[n - 1], time: null });
+  }
+}
+
 function applyRemote(session, message) {
   const { position } = game;
-  if (message.n !== game.past.length + 1 || position.turn === session.color || game.result) return;
+  if (message.n !== game.past.length + 1 || position.turn === session.color || game.result) {
+    if (Number.isFinite(message.n) && message.n > game.past.length) sendGame(session, { t: "need", n: game.past.length });
+    return;
+  }
   if (!engine.legalMoves(position, true).includes(message.move)) return;
   if (clocks && Number.isFinite(message.time)) {
     const mover = 1 - session.color;
@@ -1834,6 +1941,8 @@ function leaveOnline() {
   for (const relay of relays) relay.link.unsubscribe(session.topic);
   $("invite").value = "";
   $("mode").value = "ai";
+  premove = null;
+  premoveSel = null;
   closeMesh();
   newGame();
 }
