@@ -1,0 +1,1173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eaglercraft Bedrock</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#ddd}
+#boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#000;color:#aaa;font:14px/1.5 monospace;text-align:center;white-space:pre-wrap}
+#frame{position:fixed;inset:0;width:100%;height:100%;border:0;display:none;background:#000}
+</style>
+</head>
+<body>
+<div id="boot"><div id="boot-status">Loading Eaglercraft Bedrock...</div></div>
+<iframe id="frame" title="Eaglercraft Bedrock" allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write; microphone; web-share; cross-origin-isolated" allowfullscreen></iframe>
+<script>
+(function () {
+  'use strict';
+  const te = new TextEncoder();
+  const td = new TextDecoder();
+  const subtle = crypto.subtle;
+  function cat() {
+    let n = 0;
+    for (let i = 0; i < arguments.length; i++) n += arguments[i].length;
+    const out = new Uint8Array(n);
+    let o = 0;
+    for (let i = 0; i < arguments.length; i++) { out.set(arguments[i], o); o += arguments[i].length; }
+    return out;
+  }
+  function be16(n) { return new Uint8Array([(n >>> 8) & 255, n & 255]); }
+  function le16(n) { return new Uint8Array([n & 255, (n >>> 8) & 255]); }
+  function be24(n) { return new Uint8Array([(n >>> 16) & 255, (n >>> 8) & 255, n & 255]); }
+  function be32(n) { return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]); }
+  function rnd(n) { const b = new Uint8Array(n); crypto.getRandomValues(b); return b; }
+  function hex(b) { let s = ''; for (let i = 0; i < b.length; i++) s += b[i].toString(16).padStart(2, '0'); return s; }
+  function b64u(b) { let s = ''; for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, ''); }
+  function eq(a, b) { if (!a || !b || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; }
+
+  class ByteQueue {
+    constructor() { this.chunks = []; this.off = 0; this.len = 0; this.ended = false; this.error = null; this.waiters = []; }
+    push(u8) { if (!u8 || !u8.length) return; this.chunks.push(u8); this.len += u8.length; this.wake(); }
+    end(err) { if (this.ended) return; this.ended = true; this.error = err || null; this.wake(); }
+    wake() { const w = this.waiters; this.waiters = []; for (let i = 0; i < w.length; i++) w[i](); }
+    async wait() { if (this.len > 0 || this.ended) return; await new Promise((r) => this.waiters.push(r)); }
+    take(n) {
+      if (this.len === 0) return null;
+      const want = Math.min(n, this.len);
+      const out = new Uint8Array(want);
+      let o = 0;
+      while (o < want) {
+        const c = this.chunks[0];
+        const avail = c.length - this.off;
+        const k = Math.min(avail, want - o);
+        out.set(c.subarray(this.off, this.off + k), o);
+        o += k; this.off += k;
+        if (this.off === c.length) { this.chunks.shift(); this.off = 0; }
+      }
+      this.len -= want;
+      return out;
+    }
+    async readExact(n) {
+      const parts = [];
+      let got = 0;
+      while (got < n) {
+        if (this.len === 0) {
+          if (this.ended) {
+            const e = this.error || new Error('end of stream');
+            e.eof = !this.error; e.partial = got;
+            throw e;
+          }
+          await this.wait();
+          continue;
+        }
+        const c = this.take(n - got);
+        parts.push(c); got += c.length;
+      }
+      return parts.length === 1 ? parts[0] : cat.apply(null, parts);
+    }
+    async readSome(max) {
+      for (;;) {
+        if (this.len === 0) {
+          if (this.ended) { if (this.error) throw this.error; return null; }
+          await this.wait();
+          continue;
+        }
+        return this.take(max || 65536);
+      }
+    }
+    async readLine(max) {
+      max = max || 16384;
+      const parts = []; let total = 0;
+      for (;;) {
+        if (this.len === 0) {
+          if (this.ended) { const e = this.error || new Error('end of stream'); e.eof = !this.error; throw e; }
+          await this.wait();
+          continue;
+        }
+        const c = this.chunks[0];
+        const idx = c.indexOf(10, this.off);
+        if (idx >= 0) {
+          const part = c.subarray(this.off, idx + 1);
+          this.off = idx + 1; this.len -= part.length;
+          if (this.off === c.length) { this.chunks.shift(); this.off = 0; }
+          parts.push(part.slice()); total += part.length;
+          break;
+        }
+        const part = c.subarray(this.off);
+        this.chunks.shift(); this.off = 0; this.len -= part.length;
+        parts.push(part.slice()); total += part.length;
+        if (total > max) throw new Error('line too long');
+      }
+      let all = cat.apply(null, parts);
+      if (all.length && all[all.length - 1] === 10) all = all.subarray(0, all.length - 1);
+      if (all.length && all[all.length - 1] === 13) all = all.subarray(0, all.length - 1);
+      return all;
+    }
+  }
+
+  async function sha256() { return new Uint8Array(await subtle.digest('SHA-256', cat.apply(null, arguments))); }
+  async function hmac(keyBytes, data) {
+    const k = await subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return new Uint8Array(await subtle.sign('HMAC', k, data));
+  }
+  async function hkdfExtract(salt, ikm) { return hmac(salt, ikm); }
+  async function hkdfExpand(prk, info, length) {
+    const k = await subtle.importKey('raw', prk, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const parts = []; let total = 0; let t = new Uint8Array(0); let i = 1;
+    while (total < length) {
+      t = new Uint8Array(await subtle.sign('HMAC', k, cat(t, info, new Uint8Array([i++]))));
+      parts.push(t); total += t.length;
+    }
+    return cat.apply(null, parts).slice(0, length);
+  }
+  async function expandLabel(secret, label, context, length) {
+    const lb = te.encode('tls13 ' + label);
+    const info = cat(be16(length), new Uint8Array([lb.length]), lb, new Uint8Array([context.length]), context);
+    return hkdfExpand(secret, info, length);
+  }
+  async function deriveSecret(secret, label, transcriptHash) { return expandLabel(secret, label, transcriptHash, 32); }
+  async function makeKeys(secret) {
+    const key = await subtle.importKey('raw', await expandLabel(secret, 'key', new Uint8Array(0), 16), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    const iv = await expandLabel(secret, 'iv', new Uint8Array(0), 12);
+    return { key, iv };
+  }
+  function nonceFor(iv, seq) {
+    const n = iv.slice();
+    let s = BigInt(seq);
+    for (let i = 11; i >= 4; i--) { n[i] ^= Number(s & 255n); s >>= 8n; }
+    return n;
+  }
+  async function decryptRecord(keys, seq, payload, ver) {
+    ver = ver || [3, 3];
+    const aad = new Uint8Array([23, ver[0], ver[1], (payload.length >>> 8) & 255, payload.length & 255]);
+    const pt = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: nonceFor(keys.iv, seq), additionalData: aad, tagLength: 128 }, keys.key, payload));
+    return pt;
+  }
+  async function encryptRecord(keys, seq, innerType, data) {
+    const plain = cat(data, new Uint8Array([innerType]));
+    const len = plain.length + 16;
+    const aad = new Uint8Array([23, 3, 3, (len >>> 8) & 255, len & 255]);
+    const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonceFor(keys.iv, seq), additionalData: aad, tagLength: 128 }, keys.key, plain));
+    return cat(aad, ct);
+  }
+
+  function wispFrame(type, id, payload) {
+    const out = new Uint8Array(5 + payload.length);
+    out[0] = type; out[1] = id & 255; out[2] = (id >>> 8) & 255; out[3] = (id >>> 16) & 255; out[4] = (id >>> 24) & 255;
+    out.set(payload, 5); return out;
+  }
+  class WispStream {
+    constructor(client, id) { this.client = client; this.id = id; this.queue = new ByteQueue(); this.closed = false; }
+    send(data) { if (this.closed) throw new Error('wisp stream closed'); this.client.sendFrame(2, this.id, data); }
+    close() {
+      if (this.closed) return; this.closed = true;
+      try { this.client.sendFrame(4, this.id, new Uint8Array([0])); } catch (e) {}
+      this.client.streams.delete(this.id);
+      this.queue.end();
+    }
+    _data(p) { this.queue.push(p); }
+    _close() { if (this.closed) return; this.closed = true; this.client.streams.delete(this.id); this.queue.end(); }
+  }
+  class WispClient {
+    constructor(url) { this.url = url; this.ws = null; this.streams = new Map(); this.nextId = 1; this.closed = false; }
+    connect(timeout) {
+      timeout = timeout || 6000;
+      return new Promise((res, rej) => {
+        let done = false;
+        const ws = new WebSocket(this.url);
+        ws.binaryType = 'arraybuffer';
+        const timer = setTimeout(() => { if (done) return; done = true; try { ws.close(); } catch (e) {} rej(new Error('wisp open timeout')); }, timeout);
+        ws.onopen = () => { if (done) return; done = true; clearTimeout(timer); this.ws = ws; res(this); };
+        ws.onerror = () => { if (done) return; done = true; clearTimeout(timer); rej(new Error('wisp ws error')); };
+        ws.onclose = () => {
+          if (!done) { done = true; clearTimeout(timer); rej(new Error('wisp ws closed')); }
+          this._closed();
+        };
+        ws.onmessage = (ev) => this._message(ev.data);
+      });
+    }
+    _closed() {
+      if (this.closed) return; this.closed = true;
+      for (const s of Array.from(this.streams.values())) s._close();
+    }
+    _message(data) {
+      const b = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (b.length < 5) return;
+      const type = b[0];
+      const id = (b[1] | (b[2] << 8) | (b[3] << 16) | (b[4] << 24)) >>> 0;
+      const s = this.streams.get(id);
+      if (!s) return;
+      if (type === 2) s._data(b.subarray(5));
+      else if (type === 4) s._close();
+    }
+    sendFrame(type, id, payload) {
+      if (!this.ws || this.ws.readyState !== 1) throw new Error('wisp is not open');
+      this.ws.send(wispFrame(type, id, payload));
+    }
+    open(host, port) {
+      if (!this.ws || this.ws.readyState !== 1) throw new Error('wisp is not open');
+      let id = this.nextId++; if (id <= 0 || id > 0x7fffffff) { this.nextId = 2; id = 1; }
+      const s = new WispStream(this, id);
+      this.streams.set(id, s);
+      this.sendFrame(1, id, cat(new Uint8Array([1]), le16(port || 443), te.encode(host)));
+      return s;
+    }
+    close() { try { if (this.ws) this.ws.close(); } catch (e) {} this._closed(); }
+  }
+
+  const EMPTY = new Uint8Array(0);
+  const ZERO32 = new Uint8Array(32);
+  class TlsConnection {
+    constructor(stream, host) {
+      this.stream = stream; this.host = host;
+      this.readKeys = null; this.readSeq = 0; this.writeKeys = null; this.writeSeq = 0; this.ready = false;
+    }
+    async rawRecord() {
+      for (;;) {
+        let h;
+        try { h = await this.stream.queue.readExact(5); }
+        catch (e) { if (e.eof && e.partial === 0) return null; throw e; }
+        const type = h[0]; const len = (h[3] << 8) | h[4];
+        const payload = len ? await this.stream.queue.readExact(len) : EMPTY;
+        if (type === 20) continue;
+        if (type === 21) throw new Error('tls alert ' + (payload[1] || 0));
+        return { type, payload, ver: [h[1], h[2]] };
+      }
+    }
+    async sendRaw(u8) { this.stream.send(u8); }
+    async sendEncrypted(keys, seq, innerType, data) {
+      const rec = await encryptRecord(keys, seq, innerType, data);
+      this.stream.send(rec);
+    }
+    async sendApp(data) {
+      let o = 0;
+      while (o < data.length) {
+        const n = Math.min(16384, data.length - o);
+        const rec = await encryptRecord(this.writeKeys, this.writeSeq++, 23, data.subarray(o, o + n));
+        this.stream.send(rec);
+        o += n;
+      }
+    }
+    async connect() {
+      const kp = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+      const pub = new Uint8Array(await subtle.exportKey('raw', kp.publicKey));
+      const random = rnd(32); const sid = rnd(32);
+      const hostB = te.encode(this.host);
+      const sni = cat(be16(hostB.length + 3), new Uint8Array([0]), be16(hostB.length), hostB);
+      const alpnStr = te.encode('http/1.1');
+      const alpn = cat(be16(alpnStr.length + 1), new Uint8Array([alpnStr.length]), alpnStr);
+      const groups = cat(be16(2), be16(0x0017));
+      const sigs = cat(be16(12), be16(0x0403), be16(0x0804), be16(0x0805), be16(0x0806), be16(0x0807), be16(0x0808));
+      const versions = new Uint8Array([2, 3, 4]);
+      const ksEntry = cat(be16(0x0017), be16(pub.length), pub);
+      const keyShare = cat(be16(ksEntry.length), ksEntry);
+      const ecPoint = new Uint8Array([1, 0]);
+      const exts = cat(
+        cat(be16(0x0000), be16(sni.length), sni),
+        cat(be16(0x0010), be16(alpn.length), alpn),
+        cat(be16(0x000a), be16(groups.length), groups),
+        cat(be16(0x000b), be16(ecPoint.length), ecPoint),
+        cat(be16(0x000d), be16(sigs.length), sigs),
+        cat(be16(0x002b), be16(versions.length), versions),
+        cat(be16(0x0033), be16(keyShare.length), keyShare)
+      );
+      const chBody = cat(new Uint8Array([3, 3]), random, new Uint8Array([sid.length]), sid, be16(2), new Uint8Array([0x13, 0x01]), new Uint8Array([1, 0]), be16(exts.length), exts);
+      const chMsg = cat(new Uint8Array([1]), be24(chBody.length), chBody);
+      const chRec = cat(new Uint8Array([22, 3, 1]), be16(chMsg.length), chMsg);
+      this.stream.send(chRec);
+      let shMsg = null; let serverKey = null;
+      while (!shMsg) {
+        const rec = await this.rawRecord();
+        if (!rec) throw new Error('server closed during handshake');
+        if (rec.type !== 22) continue;
+        const b = rec.payload;
+        if (b.length < 4) continue;
+        const hl = (b[1] << 16) | (b[2] << 8) | b[3];
+        if (b[0] !== 2) throw new Error('unexpected handshake type ' + b[0]);
+        shMsg = b.slice(0, 4 + hl);
+        const body = shMsg.subarray(4);
+        let p = 34;
+        const sidLen = body[p++]; p += sidLen;
+        const cipher = (body[p] << 8) | body[p + 1]; p += 2;
+        p += 1;
+        const extLen = (body[p] << 8) | body[p + 1]; p += 2;
+        const end = p + extLen;
+        if (cipher !== 0x1301) throw new Error('server picked cipher ' + cipher.toString(16));
+        while (p + 4 <= end) {
+          const et = (body[p] << 8) | body[p + 1]; const el = (body[p + 2] << 8) | body[p + 3]; p += 4;
+          const ed = body.subarray(p, p + el); p += el;
+          if (et === 0x0033) {
+            const group = (ed[0] << 8) | ed[1]; const kl = (ed[2] << 8) | ed[3];
+            if (group !== 0x0017) throw new Error('server key share group ' + group);
+            serverKey = ed.slice(4, 4 + kl);
+          }
+        }
+        if (!serverKey) throw new Error('no server key share');
+      }
+      const serverPub = await subtle.importKey('raw', serverKey, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+      const shared = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: serverPub }, kp.privateKey, 256));
+      const emptyHash = await sha256(EMPTY);
+      const early = await hkdfExtract(ZERO32, ZERO32);
+      const derived = await deriveSecret(early, 'derived', emptyHash);
+      const hsSecret = await hkdfExtract(derived, shared);
+      const chshHash = await sha256(chMsg, shMsg);
+      const clientHs = await deriveSecret(hsSecret, 'c hs traffic', chshHash);
+      const serverHs = await deriveSecret(hsSecret, 's hs traffic', chshHash);
+      const serverHsKeys = await makeKeys(serverHs);
+      const clientHsKeys = await makeKeys(clientHs);
+      let hsBuf = new Uint8Array(0); let transcript = cat(chMsg, shMsg);
+      let seq = 0; let finished = false;
+      while (!finished) {
+        const rec = await this.rawRecord();
+        if (!rec) throw new Error('server closed during handshake flight');
+        if (rec.type !== 23) throw new Error('unexpected record ' + rec.type);
+        if (rec.payload.length < 17) throw new Error('bad encrypted record');
+        const pt = await decryptRecord(serverHsKeys, seq++, rec.payload, rec.ver);
+        let idx = pt.length - 1; while (idx >= 0 && pt[idx] === 0) idx--;
+        if (idx < 0) continue;
+        const inner = pt[idx]; const content = pt.subarray(0, idx);
+        if (inner === 21) throw new Error('tls alert ' + (content[1] || 0));
+        if (inner !== 22) continue;
+        hsBuf = cat(hsBuf, content);
+        for (;;) {
+          if (hsBuf.length < 4) break;
+          const mt = hsBuf[0]; const ml = (hsBuf[1] << 16) | (hsBuf[2] << 8) | hsBuf[3];
+          if (hsBuf.length < 4 + ml) break;
+          const msg = hsBuf.slice(0, 4 + ml); hsBuf = hsBuf.subarray(4 + ml);
+          if (mt === 20) {
+            const fk = await expandLabel(serverHs, 'finished', EMPTY, 32);
+            const expect = await hmac(fk, await sha256(transcript));
+            const got = msg.subarray(4, 4 + 32);
+            if (!eq(expect, got)) throw new Error('server finished verify failed');
+            transcript = cat(transcript, msg); finished = true;
+          } else {
+            transcript = cat(transcript, msg);
+          }
+        }
+      }
+      const sfHash = await sha256(transcript);
+      const derived2 = await deriveSecret(hsSecret, 'derived', emptyHash);
+      const master = await hkdfExtract(derived2, ZERO32);
+      const clientApp = await deriveSecret(master, 'c ap traffic', sfHash);
+      const serverApp = await deriveSecret(master, 's ap traffic', sfHash);
+      const cfKey = await expandLabel(clientHs, 'finished', EMPTY, 32);
+      const verify = await hmac(cfKey, sfHash);
+      const finMsg = cat(new Uint8Array([20, 0, 0, 32]), verify);
+      const finRec = await encryptRecord(clientHsKeys, 0, 22, finMsg);
+      this.stream.send(finRec);
+      this.writeKeys = await makeKeys(clientApp); this.writeSeq = 0;
+      this.readKeys = await makeKeys(serverApp); this.readSeq = 0;
+      this.ready = true;
+    }
+    async readAppChunk() {
+      for (;;) {
+        const rec = await this.rawRecord();
+        if (!rec) return null;
+        if (rec.type !== 23) continue;
+        if (rec.payload.length < 17) throw new Error('bad tls record');
+        const pt = await decryptRecord(this.readKeys, this.readSeq++, rec.payload, rec.ver);
+        let idx = pt.length - 1; while (idx >= 0 && pt[idx] === 0) idx--;
+        if (idx < 0) continue;
+        const inner = pt[idx]; const content = pt.subarray(0, idx);
+        if (inner === 23) return content;
+        if (inner === 22) continue;
+        if (inner === 21) { if (content.length >= 2 && content[1] === 0) return null; throw new Error('tls alert ' + (content[1] || 0)); }
+      }
+    }
+    close() { try { this.stream.close(); } catch (e) {} }
+  }
+
+  async function readHead(q) {
+    for (;;) {
+      const lines = []; let total = 0;
+      for (;;) {
+        const line = await q.readLine(8192);
+        total += line.length + 2;
+        if (line.length === 0) break;
+        lines.push(line);
+        if (total > 65536) throw new Error('response headers too large');
+      }
+      const statusLine = td.decode(lines[0] || EMPTY);
+      const m = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(statusLine);
+      if (!m) throw new Error('bad status line: ' + statusLine.slice(0, 80));
+      const headers = new Headers();
+      for (let i = 1; i < lines.length; i++) {
+        const l = td.decode(lines[i]); const idx = l.indexOf(':');
+        if (idx > 0) headers.append(l.slice(0, idx).trim(), l.slice(idx + 1).trim());
+      }
+      const status = Number(m[1]);
+      if (status >= 100 && status < 200 && status !== 101) continue;
+      return { status, statusText: m[2] || '', headers };
+    }
+  }
+  function fixedBody(q, length, cleanup) {
+    let remaining = length;
+    return new ReadableStream({
+      async pull(c) {
+        if (remaining <= 0) { cleanup(); c.close(); return; }
+        let chunk;
+        try { chunk = await q.readSome(Math.min(65536, remaining)); }
+        catch (e) { cleanup(); c.error(new Error('response body ended early')); return; }
+        if (chunk === null) { cleanup(); c.error(new Error('response body ended early')); return; }
+        remaining -= chunk.length;
+        c.enqueue(chunk);
+        if (remaining <= 0) { cleanup(); c.close(); }
+      },
+      cancel() { cleanup(); }
+    });
+  }
+  function chunkedBody(q, cleanup) {
+    let chunkRem = 0; let done = false; let needCrlf = false;
+    return new ReadableStream({
+      async pull(c) {
+        try {
+          for (;;) {
+            if (done) { cleanup(); c.close(); return; }
+            if (needCrlf) {
+              const crlf = await q.readExact(2);
+              if (crlf[0] !== 13 || crlf[1] !== 10) throw new Error('bad chunk terminator');
+              needCrlf = false;
+            }
+            if (chunkRem === 0) {
+              const line = td.decode(await q.readLine(4096));
+              const sizeStr = line.split(';')[0].trim();
+              if (!/^[0-9a-fA-F]+$/.test(sizeStr)) throw new Error('bad chunk size');
+              const size = parseInt(sizeStr, 16);
+              if (size === 0) {
+                for (;;) { const t = await q.readLine(8192); if (t.length === 0) break; }
+                done = true; continue;
+              }
+              chunkRem = size;
+            }
+            const chunk = await q.readSome(Math.min(65536, chunkRem));
+            if (chunk === null) throw new Error('chunked body ended early');
+            chunkRem -= chunk.length;
+            if (chunkRem === 0) needCrlf = true;
+            c.enqueue(chunk);
+            return;
+          }
+        } catch (e) { cleanup(); c.error(e); }
+      },
+      cancel() { cleanup(); }
+    });
+  }
+  function untilCloseBody(q, cleanup) {
+    return new ReadableStream({
+      async pull(c) {
+        try {
+          const chunk = await q.readSome(65536);
+          if (chunk === null) { cleanup(); c.close(); return; }
+          c.enqueue(chunk);
+        } catch (e) { cleanup(); c.error(e); }
+      },
+      cancel() { cleanup(); }
+    });
+  }
+
+  class WispNetwork {
+    constructor(urls) { this.urls = urls.slice(); this.client = null; this.primaryUrl = null; this.bad = new Set(); this.probing = null; }
+    async probeCandidate(url) {
+      const c = new WispClient(url);
+      await c.connect(5000);
+      let stream = null; let ok = false;
+      try {
+        stream = c.open('cdn.eaglercraft.net', 443);
+        stream.send(PROBE_HELLO);
+        const t0 = performance.now();
+        for (;;) {
+          const chunk = await stream.queue.readSome(4096);
+          if (chunk === null) break;
+          if (chunk.length && chunk[0] === 0x16 && chunk[1] === 0x03) { ok = true; break; }
+          if (performance.now() - t0 > 5000) break;
+        }
+      } catch (e) {}
+      try { stream && stream.close(); } catch (e) {}
+      if (ok) return c;
+      c.close();
+      throw new Error('wisp probe failed');
+    }
+    dropClient() {
+      if (this.client) { try { this.client.close(); } catch (e) {} }
+      if (this.primaryUrl) this.bad.add(this.primaryUrl);
+      this.client = null; this.primaryUrl = null;
+    }
+    async pick() {
+      if (this.client && !this.client.closed) return this.client;
+      if (this.probing) return this.probing;
+      this.probing = (async () => {
+        const list = this.urls.filter((u) => !this.bad.has(u));
+        const order = list.length ? list : this.urls;
+        let winner = null;
+        await new Promise((resolve) => {
+          let pending = order.length; let settled = false;
+          for (const url of order) {
+            this.probeCandidate(url).then((c) => {
+              if (!settled) { settled = true; winner = c; this.primaryUrl = url; resolve(); }
+              else { c.close(); }
+            }).catch(() => {
+              this.bad.add(url);
+              if (--pending === 0 && !settled) { settled = true; resolve(); }
+            });
+          }
+          setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 6500);
+        });
+        this.probing = null;
+        if (!winner) { this.bad.clear(); throw new Error('no working WISP'); }
+        this.client = winner;
+        return winner;
+      })();
+      return this.probing;
+    }
+    async fetch(input, init) {
+      while (!PROBE_HELLO.length) await new Promise((r) => setTimeout(r, 10));
+      init = init || {};
+      const url = typeof input === 'string' ? input : input.url;
+      const u = new URL(url);
+      const https = u.protocol === 'https:';
+      const host = u.hostname;
+      const port = u.port ? Number(u.port) : (https ? 443 : 80);
+      let lastErr = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        let client = null; let stream = null; let tls = null;
+        try {
+          client = await this.pick();
+          stream = client.open(host, port);
+          if (https) { tls = new TlsConnection(stream, host); await tls.connect(); }
+          const method = (init.method || 'GET').toUpperCase();
+          const h = new Headers(init.headers || {});
+          if (!h.has('host')) h.set('host', u.host);
+          if (!h.has('user-agent')) h.set('user-agent', navigator.userAgent);
+          if (!h.has('accept')) h.set('accept', '*/*');
+          if (!h.has('accept-encoding')) h.set('accept-encoding', 'identity');
+          if (!h.has('connection')) h.set('connection', 'close');
+          let body = null;
+          if (init.body !== undefined && init.body !== null && method !== 'GET' && method !== 'HEAD') {
+            body = typeof init.body === 'string' ? te.encode(init.body) : (init.body instanceof Uint8Array ? init.body : new Uint8Array(init.body));
+            if (!h.has('content-length')) h.set('content-length', String(body.length));
+          }
+          let head = method + ' ' + u.pathname + u.search + ' HTTP/1.1\r\n';
+          h.forEach((v, k) => { head += k + ': ' + v + '\r\n'; });
+          head += '\r\n';
+          const send = https ? (d) => tls.sendApp(d) : async (d) => stream.send(d);
+          await send(te.encode(head));
+          if (body) await send(body);
+          const q = new ByteQueue();
+          let closed = false;
+          const cleanup = () => { if (closed) return; closed = true; try { stream.close(); } catch (e) {} };
+          if (https) {
+            (async () => {
+              try {
+                for (;;) {
+                  const c = await tls.readAppChunk();
+                  if (c === null) { q.end(); break; }
+                  q.push(c);
+                }
+              } catch (e) { q.end(e); }
+            })();
+          } else {
+            (async () => {
+              try {
+                for (;;) {
+                  const c = await stream.queue.readSome(65536);
+                  if (c === null) { q.end(); break; }
+                  q.push(c);
+                }
+              } catch (e) { q.end(e); }
+            })();
+          }
+          const rh = await readHead(q);
+          let rs;
+          if (method === 'HEAD' || rh.status === 204 || rh.status === 205 || rh.status === 304) {
+            cleanup();
+            rs = new ReadableStream({ start(c) { c.close(); } });
+          } else if ((rh.headers.get('transfer-encoding') || '').toLowerCase().includes('chunked')) {
+            rs = chunkedBody(q, cleanup);
+          } else if (rh.headers.has('content-length')) {
+            rs = fixedBody(q, Number(rh.headers.get('content-length')) || 0, cleanup);
+          } else {
+            rs = untilCloseBody(q, cleanup);
+          }
+          return new Response(rs, { status: rh.status, statusText: rh.statusText, headers: rh.headers });
+        } catch (e) {
+          lastErr = e;
+          if (tls) { try { tls.close(); } catch (e2) {} } else if (stream) { try { stream.close(); } catch (e2) {} }
+          this.dropClient();
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+      throw lastErr || new Error('fetch failed');
+    }
+  }
+
+  let PROBE_HELLO = new Uint8Array(0);
+  (async () => {
+    const kp = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const pub = new Uint8Array(await subtle.exportKey('raw', kp.publicKey));
+    const hostB = te.encode('cdn.eaglercraft.net');
+    const sni = cat(be16(hostB.length + 3), new Uint8Array([0]), be16(hostB.length), hostB);
+    const groups = cat(be16(2), be16(0x0017));
+    const sigs = cat(be16(12), be16(0x0403), be16(0x0804), be16(0x0805), be16(0x0806), be16(0x0807), be16(0x0808));
+    const versions = new Uint8Array([2, 3, 4]);
+    const ksEntry = cat(be16(0x0017), be16(pub.length), pub);
+    const keyShare = cat(be16(ksEntry.length), ksEntry);
+    const exts = cat(cat(be16(0x0000), be16(sni.length), sni), cat(be16(0x000a), be16(groups.length), groups), cat(be16(0x000d), be16(sigs.length), sigs), cat(be16(0x002b), be16(versions.length), versions), cat(be16(0x0033), be16(keyShare.length), keyShare));
+    const chBody = cat(new Uint8Array([3, 3]), rnd(32), new Uint8Array([32]), rnd(32), be16(2), new Uint8Array([0x13, 0x01]), new Uint8Array([1, 0]), be16(exts.length), exts);
+    const chMsg = cat(new Uint8Array([1]), be24(chBody.length), chBody);
+    PROBE_HELLO = cat(new Uint8Array([22, 3, 1]), be16(chMsg.length), chMsg);
+  })();
+
+  window.WispNetwork = WispNetwork;
+  window.__wispNetReady = async () => { while (!PROBE_HELLO.length) await new Promise((r) => setTimeout(r, 10)); };
+})();
+
+</script>
+<script>
+(function () {
+  'use strict';
+  var UNSUPPORTED = 'Browser Unsupported, please use a Chromium based browser like Brave, Opera, Chrome, Helium, or other.';
+  var COI_MESSAGE = 'Cross-origin isolation is required. Serve this file with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.';
+  function failText(text) {
+    try { document.head.innerHTML = ''; } catch (e) {}
+    document.documentElement.style.cssText = 'background:#fff';
+    document.body.style.cssText = 'margin:0;padding:16px;background:#fff;color:#000;font:16px monospace;white-space:pre-wrap;overflow-wrap:anywhere';
+    document.body.textContent = text;
+  }
+  var ua = navigator.userAgent || '';
+  var firefox = /Firefox\/|FxiOS\//i.test(ua) || typeof window.mozInnerScreenX !== 'undefined' || (document.documentElement.style && ('MozAppearance' in document.documentElement.style));
+  var chromium = (/(?:Chrome|Chromium)\/\d+/i.test(ua) && !/CriOS\//i.test(ua)) || /(?:Edg|EdgA|OPR|Opera|Brave|Vivaldi|YaBrowser)\//i.test(ua);
+  var apis = typeof WebAssembly === 'object' && typeof DecompressionStream === 'function' && typeof ReadableStream === 'function' && typeof Response === 'function' && typeof Headers === 'function' && typeof WebSocket === 'function' && typeof Blob === 'function' && typeof URL.createObjectURL === 'function' && !!(window.crypto && crypto.subtle);
+  if (apis) { try { new DecompressionStream('deflate-raw'); } catch (e) { apis = false; } }
+  if (firefox || !chromium || !apis) { failText(UNSUPPORTED); return; }
+  if (!window.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') { failText(COI_MESSAGE); return; }
+  var boot = document.getElementById('boot');
+  var statusEl = document.getElementById('boot-status');
+  var frame = document.getElementById('frame');
+  function setStatus(t) { if (statusEl) statusEl.textContent = t; }
+  var WISPS = ["wss://5txteodev.hfhdgsvdhsbsfjbfbfhdvd.links.gointospace.app/wisp/","wss://5update.9update.update.eeeehgvjf.links.gointospace.app/wisp/","wss://5www.www.update.qdpzewwwww.first.links.gointospace.app/wisp/","wss://67.links.gointospace.app/wisp/","wss://93.links.gointospace.app/wisp/","wss://update.links.gointospace.app/wisp/","wss://www.links.gointospace.app/wisp/","wss://ace.lrga.space/api/wisp/","wss://ace.lrga.space/wisp/","wss://admin.proxy.hydrovolter.com/api/wisp/","wss://admin.proxy.hydrovolter.com/scramjet/wisp/","wss://admin.proxy.hydrovolter.com/wisp/","wss://anura.pro/api/wisp/","wss://anura.pro/wisp/","wss://bare-server.fly.dev/api/wisp/","wss://bare-server.fly.dev/wisp/","wss://beta.terbiumon.top/api/wisp/","wss://beta.terbiumon.top/wisp/","wss://casadipizzagallowayohio.com/api/","wss://casadipizzagallowayohio.com/api/wisp/","wss://casadipizzagallowayohio.com/wisp/","wss://opal.crllect.dev/api/wisp/","wss://opal.crllect.dev/wisp/","wss://terbiumon.top/api/wisp/","wss://terbiumon.top/wisp/","wss://ubg-site-wisp.onrender.com/api/wisp/","wss://ubg-site-wisp.onrender.com/wisp/","wss://vps-048449e5.vps.ovh.us/api/","wss://vps-048449e5.vps.ovh.us/api/wisp/","wss://vps-048449e5.vps.ovh.us/wisp/","wss://wisp.freewisp.org/api/","wss://wisp.freewisp.org/api/wisp/","wss://wisp.freewisp.org/wisp/","wss://wisp.terbiumon.top/wisp/","wss://wisp.webmc.fun/api/","wss://wisp.webmc.fun/api/wisp/","wss://wisp.webmc.fun/wisp/","wss://wisp.webmc.xyz/api/","wss://wisp.webmc.xyz/api/wisp/","wss://wisp.webmc.xyz/wisp/","wss://wisp-asia.plutoniumnet.work/api/","wss://wisp-asia.plutoniumnet.work/api/wisp/","wss://wisp-asia.plutoniumnet.work/wisp/","wss://wisp-europe.plutoniumnet.work/api/","wss://wisp-europe.plutoniumnet.work/api/wisp/","wss://wisp-europe.plutoniumnet.work/wisp/","wss://wisp.plutoniumnet.work/api/","wss://wisp.plutoniumnet.work/api/wisp/","wss://wisp.plutoniumnet.work/wisp/","wss://eu-central.wisp.q13x.com/api/","wss://eu-central.wisp.q13x.com/api/wisp/","wss://eu-central.wisp.q13x.com/wisp/","wss://se-asia.wisp.q13x.com/api/","wss://se-asia.wisp.q13x.com/api/wisp/","wss://se-asia.wisp.q13x.com/wisp/","wss://us-east.wisp.q13x.com/api/","wss://us-east.wisp.q13x.com/api/wisp/","wss://us-east.wisp.q13x.com/wisp/","wss://us-west.wisp.q13x.com/api/","wss://us-west.wisp.q13x.com/api/wisp/","wss://us-west.wisp.q13x.com/wisp/"];
+  var qs = new URLSearchParams(location.search);
+  var wispUrls = qs.get('ws') ? qs.get('ws').split(',').filter(Boolean) : WISPS;
+  var net = new WispNetwork(wispUrls);
+  var extraUrl = '';
+  var pakBlob = null;
+  var SENTINEL = 'https://wisp.invalid/__wisp/';
+  window.__bedrockSentinel = SENTINEL;
+  window.__bedrockFetch = function (url, init) {
+    var u;
+    try { u = new URL(url); } catch (e) { return Promise.reject(e); }
+    if (u.origin === 'https://wisp.invalid') {
+      if (u.pathname === '/__wisp/__cronus/key') {
+        var h = new Headers((init && init.headers) || {});
+        h.set('origin', 'https://relay.eaglercraft.net');
+        h.set('referer', 'https://relay.eaglercraft.net/');
+        var o = {};
+        if (init) { for (var k in init) { if (Object.prototype.hasOwnProperty.call(init, k)) o[k] = init[k]; } }
+        o.headers = h;
+        return net.fetch('https://relay.eaglercraft.net/__cronus/key', o);
+      }
+      if (u.pathname === '/__wisp/extra.pak') {
+        if (!extraUrl) return Promise.resolve(new Response('', { status: 404, statusText: 'Not Found' }));
+        return net.fetch(extraUrl, init);
+      }
+      if (u.pathname === '/__wisp/pak.bin') {
+        if (!pakBlob) return Promise.resolve(new Response('', { status: 404, statusText: 'Not Found' }));
+        var size = pakBlob.size;
+        var ph = new Headers((init && init.headers) || {});
+        var rng = ph.get('range');
+        if (rng) {
+          var rm = /^bytes=(\d+)-(\d*)$/.exec(rng.trim());
+          var rs = rm ? Number(rm[1]) : 0;
+          var re = rm && rm[2] ? Math.min(size - 1, Number(rm[2])) : size - 1;
+          if (!rm || rs > re || rs >= size) return Promise.resolve(new Response('', { status: 416, headers: { 'content-range': 'bytes */' + size } }));
+          return pakBlob.slice(rs, re + 1).arrayBuffer().then(function (ab) {
+            return new Response(ab, { status: 206, headers: { 'content-range': 'bytes ' + rs + '-' + re + '/' + size, 'content-length': String(ab.byteLength), 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream' } });
+          });
+        }
+        return Promise.resolve(new Response(pakBlob, { status: 200, headers: { 'content-length': String(size), 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream' } }));
+      }
+      return Promise.resolve(new Response('', { status: 404, statusText: 'Not Found' }));
+    }
+    return net.fetch(url, init);
+  };
+  var ZIP_URL = 'https://cdn.eaglercraft.net/objects/dl/bedrock/cronus-58f3c451.zip';
+  var CHUNK = 8 * 1024 * 1024;
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function downloadZip() {
+    var chunks = [];
+    var total = null;
+    var got = 0;
+    var start = 0;
+    setStatus('Loading Eaglercraft Bedrock... 0%');
+    while (total === null || start < total) {
+      var end = total === null ? CHUNK - 1 : Math.min(total - 1, start + CHUNK - 1);
+      var buf = null;
+      var lastErr = null;
+      for (var attempt = 0; attempt < 5 && !buf; attempt++) {
+        try {
+          var res = await net.fetch(ZIP_URL, { headers: { Range: 'bytes=' + start + '-' + end } });
+          if (res.status === 200) {
+            var whole = new Uint8Array(await res.arrayBuffer());
+            chunks = [whole];
+            total = whole.length;
+            got = whole.length;
+            start = total;
+            buf = null;
+            break;
+          }
+          if (res.status !== 206) throw new Error('HTTP ' + res.status);
+          var cr = res.headers.get('content-range') || '';
+          var m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(cr);
+          if (!m) throw new Error('Missing Content-Range');
+          var t = Number(m[3]);
+          if (total === null) total = t;
+          var want = Number(m[2]) - Number(m[1]) + 1;
+          var data = new Uint8Array(await res.arrayBuffer());
+          if (data.length !== want) throw new Error('Short range read');
+          buf = data;
+        } catch (e) {
+          lastErr = e;
+          if (buf === null) await sleep(250 + attempt * 250);
+        }
+      }
+      if (total !== null && chunks.length === 1 && chunks[0].length === total && got === total) break;
+      if (!buf) throw lastErr || new Error('Download failed');
+      chunks.push(buf);
+      got += buf.length;
+      start += buf.length;
+      if (total) setStatus('Loading Eaglercraft Bedrock... ' + Math.min(100, Math.floor(got / total * 100)) + '%');
+    }
+    return chunks;
+  }
+  function collect(chunks, offset, length) {
+    var out = new Uint8Array(length);
+    var pos = 0;
+    var base = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      var c = chunks[i];
+      var cs = base;
+      var ce = base + c.length;
+      base = ce;
+      if (ce <= offset) continue;
+      if (cs >= offset + length) break;
+      var from = Math.max(offset, cs) - cs;
+      var to = Math.min(offset + length, ce) - cs;
+      out.set(c.subarray(from, to), pos);
+      pos += to - from;
+    }
+    if (pos !== length) throw new Error('Invalid archive range');
+    return out;
+  }
+  function blobSlice(chunks, offset, length) {
+    var parts = [];
+    var base = 0;
+    var remaining = length;
+    var o = offset;
+    for (var i = 0; i < chunks.length && remaining > 0; i++) {
+      var c = chunks[i];
+      var cs = base;
+      var ce = base + c.length;
+      base = ce;
+      if (ce <= o) continue;
+      var from = Math.max(o, cs) - cs;
+      var take = Math.min(remaining, c.length - from);
+      parts.push(c.subarray(from, from + take));
+      o += take;
+      remaining -= take;
+    }
+    if (remaining !== 0) throw new Error('Invalid archive blob range');
+    return new Blob(parts, { type: 'application/octet-stream' });
+  }
+  async function unpack(chunks) {
+    setStatus('Preparing Eaglercraft Bedrock...');
+    var total = 0;
+    for (var i = 0; i < chunks.length; i++) total += chunks[i].length;
+    var tailLen = Math.min(total, 65557);
+    var tail = collect(chunks, total - tailLen, tailLen);
+    var dv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+    var p = tail.length - 22;
+    while (p >= 0 && dv.getUint32(p, true) !== 0x06054b50) p--;
+    if (p < 0) throw new Error('Archive directory not found');
+    var count = dv.getUint16(p + 10, true);
+    var cdSize = dv.getUint32(p + 12, true);
+    var cdOff = dv.getUint32(p + 16, true);
+    var cd = collect(chunks, cdOff, cdSize);
+    var cv = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
+    var entries = {};
+    var o = 0;
+    for (var j = 0; j < count; j++) {
+      if (cv.getUint32(o, true) !== 0x02014b50) throw new Error('Bad archive directory');
+      var method = cv.getUint16(o + 10, true);
+      var csize = cv.getUint32(o + 20, true);
+      var usize = cv.getUint32(o + 24, true);
+      var nl = cv.getUint16(o + 28, true);
+      var el = cv.getUint16(o + 30, true);
+      var cl = cv.getUint16(o + 32, true);
+      var lo = cv.getUint32(o + 42, true);
+      var name = new TextDecoder().decode(cd.subarray(o + 46, o + 46 + nl));
+      entries[name] = { method: method, csize: csize, usize: usize, lo: lo };
+      o += 46 + nl + el + cl;
+    }
+    function dataInfo(name) {
+      var e = entries[name];
+      if (!e) throw new Error('Archive entry missing: ' + name);
+      var lh = collect(chunks, e.lo, 30);
+      var lv = new DataView(lh.buffer, lh.byteOffset, lh.byteLength);
+      if (lv.getUint32(0, true) !== 0x04034b50) throw new Error('Bad archive header');
+      var lnl = lv.getUint16(26, true);
+      var lel = lv.getUint16(28, true);
+      return { e: e, off: e.lo + 30 + lnl + lel };
+    }
+    var hi = dataInfo('cronus.html');
+    var hc = collect(chunks, hi.off, hi.e.csize);
+    var htmlText;
+    if (hi.e.method === 8) htmlText = await new Response(new Blob([hc]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    else if (hi.e.method === 0) htmlText = new TextDecoder().decode(hc);
+    else throw new Error('Unsupported page compression');
+    var pi = dataInfo('cronus.pak');
+    if (pi.e.method !== 0) throw new Error('Unsupported package compression');
+    var pakBlob = blobSlice(chunks, pi.off, pi.e.usize);
+    var ci = dataInfo('cronus-extra.pak.cdn');
+    var cdnText = new TextDecoder().decode(collect(chunks, ci.off, ci.e.csize)).trim();
+    if (!/^(?:dl|builds)\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/.test(cdnText)) throw new Error('Invalid asset path');
+    return { htmlText: htmlText, pakBlob: pakBlob, cdnPath: cdnText };
+  }
+  function BedrockMainXHR(NativeXHR) {
+    var P = window.parent;
+    function parseRange(v, size) {
+      var m = /^bytes=(\d*)-(\d*)$/.exec(String(v || '').trim());
+      if (!m) return null;
+      var s, e;
+      if (m[1] === '') { s = Math.max(0, size - Number(m[2] || 0)); e = size - 1; }
+      else { s = Number(m[1]); e = m[2] ? Math.min(size - 1, Number(m[2])) : size - 1; }
+      if (!(s >= 0 && e >= s && s < size)) return null;
+      return [s, e];
+    }
+    function isPak(url) {
+      try { var u = new URL(url, document.baseURI); return u.origin + u.pathname === P.__bedrockSentinel + 'pak.bin'; } catch (e) { return false; }
+    }
+    function readSync(blob, range) {
+      if (!blob) throw new Error('package not ready');
+      var size = blob.size;
+      var r = range ? parseRange(range, size) : null;
+      if (range && !r) return null;
+      var s = r ? r[0] : 0;
+      var e = r ? r[1] : size - 1;
+      var u = URL.createObjectURL(blob.slice(s, e + 1));
+      try {
+        var x = new NativeXHR();
+        x.open('GET', u, false);
+        x.overrideMimeType('text/plain; charset=x-user-defined');
+        x.send();
+        var text = x.responseText;
+        var bytes = new Uint8Array(text.length);
+        for (var i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 255;
+        return { bytes: bytes, s: s, e: e };
+      } finally { URL.revokeObjectURL(u); }
+    }
+    class BedrockPakXHR extends NativeXHR {
+      constructor() { super(); this.__pak = false; this.__range = ''; this.__respType = ''; this.__status = 0; this.__bytes = null; this.__headers = {}; }
+      open(method, url, async, user, pass) {
+        if (isPak(url)) { this.__pak = true; this.__method = method; return; }
+        if (arguments.length > 3) return super.open(method, url, async, user, pass);
+        return super.open(method, url, async);
+      }
+      setRequestHeader(k, v) {
+        if (this.__pak) { if (String(k).toLowerCase() === 'range') this.__range = String(v); return; }
+        return super.setRequestHeader(k, v);
+      }
+      send(body) {
+        if (!this.__pak) return super.send(body);
+        var blob = P.__bedrockPakBlob;
+        var r = this.__range ? parseRange(this.__range, blob ? blob.size : 0) : null;
+        if (this.__range && !r) { this.__status = 416; this.__bytes = new Uint8Array(0); return; }
+        var got = null;
+        try { got = readSync(blob, this.__range); } catch (e) { got = null; }
+        if (!got) { this.__status = 0; this.__bytes = new Uint8Array(0); return; }
+        this.__status = this.__range ? 206 : 200;
+        this.__bytes = got.bytes;
+        this.__headers = { 'content-range': 'bytes ' + got.s + '-' + got.e + '/' + blob.size, 'content-length': String(got.bytes.length), 'accept-ranges': 'bytes' };
+      }
+      get responseType() { return this.__pak ? this.__respType : super.responseType; }
+      set responseType(v) { if (this.__pak) this.__respType = v; else super.responseType = v; }
+      get status() { return this.__pak ? this.__status : super.status; }
+      get readyState() { return this.__pak ? (this.__bytes ? 4 : 1) : super.readyState; }
+      get response() {
+        if (!this.__pak) return super.response;
+        var b = this.__bytes || new Uint8Array(0);
+        if (this.__respType === 'arraybuffer') return b.buffer;
+        if (this.__respType === 'blob') return new Blob([b]);
+        return new TextDecoder().decode(b);
+      }
+      get responseText() { return this.__pak ? String(this.response) : super.responseText; }
+      getResponseHeader(k) { if (this.__pak) return this.__headers[String(k).toLowerCase()] || null; return super.getResponseHeader(k); }
+      getAllResponseHeaders() {
+        if (!this.__pak) return super.getAllResponseHeaders();
+        var out = '';
+        for (var k in this.__headers) out += k + ': ' + this.__headers[k] + '\r\n';
+        return out;
+      }
+    }
+    return BedrockPakXHR;
+  }
+  function BedrockWorkerShim() {
+    var pak = null;
+    var pakSize = 0;
+    var base = 'https://wisp.invalid/__wisp/';
+    var port = null;
+    self.addEventListener('message', function (ev) {
+      var d = ev.data;
+      if (d && d.__bedrockWorkerInit) {
+        pak = d.pakBlob;
+        pakSize = pak.size;
+        if (d.base) base = d.base;
+        if (d.port) port = d.port;
+        ev.stopImmediatePropagation();
+      }
+    }, true);
+    function parseRange(v, size) {
+      var m = /^bytes=(\d*)-(\d*)$/.exec(String(v || '').trim());
+      if (!m) return null;
+      var s, e;
+      if (m[1] === '') { s = Math.max(0, size - Number(m[2] || 0)); e = size - 1; }
+      else { s = Number(m[1]); e = m[2] ? Math.min(size - 1, Number(m[2])) : size - 1; }
+      if (!(s >= 0 && e >= s && s < size)) return null;
+      return [s, e];
+    }
+    function parseFinite(v) {
+      var m = /^bytes=(\d+)-(\d+)$/.exec(String(v || '').trim());
+      if (!m) return null;
+      var s = Number(m[1]);
+      var e = Number(m[2]);
+      if (!(e >= s)) return null;
+      return [s, e];
+    }
+    function target(url) {
+      try {
+        var u = new URL(url, self.location.href);
+        if (u.origin + u.pathname === base + 'pak.bin') return 1;
+        if (u.origin + u.pathname === base + 'extra.pak') return 2;
+      } catch (e) {}
+      return 0;
+    }
+    function readPak(range) {
+      if (!pak) throw new Error('package not ready');
+      var r = range ? parseRange(range, pakSize) : null;
+      if (range && !r) return null;
+      var s = r ? r[0] : 0;
+      var e = r ? r[1] : pakSize - 1;
+      return new Uint8Array(new FileReaderSync().readAsArrayBuffer(pak.slice(s, e + 1)));
+    }
+    function finishExtra(sab) {
+      var ctrl = new Int32Array(sab, 0, 4);
+      var st = Atomics.load(ctrl, 1);
+      var n = Atomics.load(ctrl, 2);
+      if (st !== 200 && st !== 206) return { status: st, bytes: new Uint8Array(0) };
+      var view = new Uint8Array(sab, 64, n);
+      var copy = new Uint8Array(n);
+      copy.set(view);
+      return { status: st === 200 ? 206 : st, bytes: copy };
+    }
+    function requestExtra(range) {
+      if (!range || !port) return { status: 0, bytes: new Uint8Array(0) };
+      var s = range[0];
+      var e = range[1];
+      var len = e - s + 1;
+      var sab;
+      try { sab = new SharedArrayBuffer(64 + len); } catch (err) { return { status: 0, bytes: new Uint8Array(0) }; }
+      var ctrl = new Int32Array(sab, 0, 4);
+      try { port.postMessage({ start: s, end: e, sab: sab }); } catch (err) { return { status: 0, bytes: new Uint8Array(0) }; }
+      var wr = Atomics.wait(ctrl, 0, 0, 60000);
+      if (wr === 'timed-out') return { status: 0, bytes: new Uint8Array(0) };
+      return finishExtra(sab);
+    }
+    function requestExtraAsync(range) {
+      return new Promise(function (resolve) {
+        if (!range || !port) { resolve({ status: 416, bytes: new Uint8Array(0) }); return; }
+        var s = range[0];
+        var e = range[1];
+        var len = e - s + 1;
+        var sab;
+        try { sab = new SharedArrayBuffer(64 + len); } catch (err) { resolve({ status: 500, bytes: new Uint8Array(0) }); return; }
+        var ctrl = new Int32Array(sab, 0, 4);
+        try { port.postMessage({ start: s, end: e, sab: sab }); } catch (err) { resolve({ status: 500, bytes: new Uint8Array(0) }); return; }
+        function check() {
+          if (Atomics.load(ctrl, 0) !== 0) resolve(finishExtra(sab));
+          else setTimeout(check, 4);
+        }
+        check();
+      });
+    }
+    var NativeXHR = self.XMLHttpRequest;
+    class BedrockPakXHR extends NativeXHR {
+      constructor() { super(); this.__mode = 0; this.__range = ''; this.__respType = ''; this.__status = 0; this.__bytes = null; this.__headers = {}; }
+      open(method, url, async, user, pass) {
+        var t = target(url);
+        if (t) { this.__mode = t; this.__method = method; return; }
+        if (arguments.length > 3) return super.open(method, url, async, user, pass);
+        return super.open(method, url, async);
+      }
+      setRequestHeader(k, v) {
+        if (this.__mode) { if (String(k).toLowerCase() === 'range') this.__range = String(v); return; }
+        return super.setRequestHeader(k, v);
+      }
+      send(body) {
+        if (!this.__mode) return super.send(body);
+        if (this.__mode === 1) {
+          var r = this.__range ? parseRange(this.__range, pakSize) : null;
+          if (this.__range && !r) { this.__status = 416; this.__bytes = new Uint8Array(0); return; }
+          var bytes;
+          try { bytes = readPak(this.__range); } catch (err) { this.__status = 0; this.__bytes = new Uint8Array(0); return; }
+          var s = r ? r[0] : 0;
+          var e = r ? r[1] : pakSize - 1;
+          this.__status = this.__range ? 206 : 200;
+          this.__bytes = bytes;
+          this.__headers = { 'content-range': 'bytes ' + s + '-' + e + '/' + pakSize, 'content-length': String(bytes.length), 'accept-ranges': 'bytes' };
+          return;
+        }
+        var range = parseFinite(this.__range);
+        var out = requestExtra(range);
+        this.__status = out.status;
+        this.__bytes = out.bytes;
+        this.__headers = range ? { 'content-range': 'bytes ' + range[0] + '-' + (range[0] + out.bytes.length - 1) + '/' + (range[1] + 1), 'content-length': String(out.bytes.length), 'accept-ranges': 'bytes' } : {};
+      }
+      get responseType() { return this.__mode ? this.__respType : super.responseType; }
+      set responseType(v) { if (this.__mode) this.__respType = v; else super.responseType = v; }
+      get status() { return this.__mode ? this.__status : super.status; }
+      get readyState() { return this.__mode ? (this.__bytes ? 4 : 1) : super.readyState; }
+      get response() {
+        if (!this.__mode) return super.response;
+        var b = this.__bytes || new Uint8Array(0);
+        if (this.__respType === 'arraybuffer') return b.buffer;
+        if (this.__respType === 'blob') return new Blob([b]);
+        return new TextDecoder().decode(b);
+      }
+      get responseText() { return this.__mode ? String(this.response) : super.responseText; }
+      getResponseHeader(k) { if (this.__mode) return this.__headers[String(k).toLowerCase()] || null; return super.getResponseHeader(k); }
+      getAllResponseHeaders() {
+        if (!this.__mode) return super.getAllResponseHeaders();
+        var out = '';
+        for (var k in this.__headers) out += k + ': ' + this.__headers[k] + '\r\n';
+        return out;
+      }
+    }
+    self.XMLHttpRequest = BedrockPakXHR;
+    var nativeFetch = self.fetch.bind(self);
+    self.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      var t = target(url);
+      if (t === 1) {
+        try {
+          var hs = new Headers((init && init.headers) || {});
+          var rng = hs.get('range');
+          var r = rng ? parseRange(rng, pakSize) : null;
+          if (rng && !r) return Promise.resolve(new Response('', { status: 416, headers: { 'content-range': 'bytes */' + pakSize } }));
+          var bytes = readPak(rng);
+          var s = r ? r[0] : 0;
+          var e = r ? r[1] : pakSize - 1;
+          return Promise.resolve(new Response(bytes, { status: rng ? 206 : 200, headers: { 'content-range': 'bytes ' + s + '-' + e + '/' + pakSize, 'content-length': String(bytes.length), 'accept-ranges': 'bytes' } }));
+        } catch (err) { return Promise.reject(err); }
+      }
+      if (t === 2) {
+        var hs2 = new Headers((init && init.headers) || {});
+        var rng2 = hs2.get('range');
+        var rr = rng2 ? parseFinite(rng2) : null;
+        return requestExtraAsync(rr).then(function (out) {
+          if (out.status !== 206 && out.status !== 200) return new Response('', { status: 500 });
+          return new Response(out.bytes, { status: 206, headers: { 'content-range': 'bytes ' + rr[0] + '-' + rr[1] + '/' + (rr[1] + 1), 'content-length': String(out.bytes.length), 'accept-ranges': 'bytes' } });
+        });
+      }
+      return nativeFetch(input, init);
+    };
+  }
+  async function main() {
+    try {
+      var chunks = await downloadZip();
+      var unpacked = await unpack(chunks);
+      chunks = null;
+      extraUrl = 'https://cdn.eaglercraft.net/objects/' + unpacked.cdnPath;
+      pakBlob = unpacked.pakBlob;
+      window.__bedrockPakBlob = pakBlob;
+      var pakUrl = SENTINEL + 'pak.bin';
+      var query = '?proxy=' + encodeURIComponent(SENTINEL) + '&pak=' + encodeURIComponent(pakUrl) + '&extra=' + encodeURIComponent(SENTINEL + 'extra.pak') + '&music=0&sound=1&warm=0&pakcache=0';
+      var shimSrc = '(' + BedrockWorkerShim.toString() + ')();';
+      var mainXhrSrc = 'window.XMLHttpRequest=(' + BedrockMainXHR.toString() + ')(window.XMLHttpRequest);';
+      var bridge = '<script>(function(){' +
+        'window.__EAGLER_PAGE_QUERY=' + JSON.stringify(query) + ';' +
+        'var SHIM=' + JSON.stringify(shimSrc) + ';' +
+        'var P=window.parent;' +
+        'var NW=window.Worker;' +
+        'var NX=window.XMLHttpRequest;' +
+        mainXhrSrc +
+        'window.Worker=function(url,opts){' +
+          'try{' +
+            'var abs=new URL(url,document.baseURI).href;' +
+            'if(/^blob:/i.test(abs)){' +
+              'var x=new NX();x.open("GET",abs,false);x.send();' +
+              'var src=x.responseText||"";' +
+              'var wrapped=SHIM+"\\n"+src;' +
+              'var burl=URL.createObjectURL(new Blob([wrapped],{type:"text/javascript"}));' +
+              'var w=new NW(burl,opts);' +
+              'var mc=new MessageChannel();' +
+              'mc.port1.onmessage=function(ev){' +
+                'var d=ev.data||{};if(!d.sab)return;' +
+                'var ctrl=new Int32Array(d.sab,0,4);' +
+                'var len=d.end-d.start+1;' +
+                'P.__bedrockFetch(P.__bedrockSentinel+"extra.pak",{headers:{Range:"bytes="+d.start+"-"+d.end}}).then(function(res){' +
+                  'var st=res.status;if(st!==206&&st!==200)throw new Error("HTTP "+st);' +
+                  'return res.arrayBuffer().then(function(ab){return {ab:ab,st:st}});' +
+                '}).then(function(o){' +
+                  'var b=new Uint8Array(o.ab);if(b.length!==len)throw new Error("short read");' +
+                  'new Uint8Array(d.sab,64,len).set(b);' +
+                  'Atomics.store(ctrl,1,o.st);Atomics.store(ctrl,2,b.length);Atomics.store(ctrl,0,1);Atomics.notify(ctrl,0);' +
+                '}).catch(function(e){' +
+                  'Atomics.store(ctrl,1,0);Atomics.store(ctrl,2,0);Atomics.store(ctrl,0,1);Atomics.notify(ctrl,0);' +
+                '});' +
+              '};' +
+              'try{w.postMessage({__bedrockWorkerInit:true,pakBlob:P.__bedrockPakBlob,base:P.__bedrockSentinel,port:mc.port2},[mc.port2]);}catch(e){}' +
+              'return w;' +
+            '}' +
+          '}catch(e){}' +
+          'return new NW(url,opts);' +
+        '};' +
+        'window.Worker.prototype=NW.prototype;' +
+        'var nf=window.fetch.bind(window);' +
+        'window.fetch=function(input,init){' +
+          'var url=typeof input==="string"?input:(input&&input.url)||String(input);' +
+          'var abs;' +
+          'try{abs=new URL(url,document.baseURI).href}catch(e){return nf(input,init)}' +
+          'if(/^(blob:|data:|about:)/i.test(abs))return nf(input,init);' +
+          'if(abs.indexOf(P.location.origin)===0)return nf(input,init);' +
+          'return P.__bedrockFetch(abs,init);' +
+        '};' +
+      '})();<\/script>';
+      var html = unpacked.htmlText.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + SENTINEL + '">');
+      var marker = '<script type="application/json" id="cronus-index"';
+      var pos = html.indexOf(marker);
+      if (pos < 0) throw new Error('Game page is invalid');
+      html = html.slice(0, pos) + bridge + html.slice(pos);
+      setStatus('Starting Eaglercraft Bedrock...');
+      frame.srcdoc = html;
+      frame.style.display = 'block';
+      if (boot) boot.style.display = 'none';
+    } catch (e) {
+      if (boot) boot.style.display = 'flex';
+      if (frame) frame.style.display = 'none';
+      setStatus('Unable to load Eaglercraft Bedrock. ' + (e && e.message ? e.message : String(e)));
+    }
+  }
+  main();
+})();
+
+</script>
+</body>
+</html>
